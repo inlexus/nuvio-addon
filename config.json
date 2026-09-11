@@ -15,14 +15,17 @@
     "tpb",
     "eztv",
     "nyaa",
-    "kkphim"
+    "kkphim",
+    "hh3d"
   ],
   "enableKkphimCatalog": true,
+  "enableHh3dCatalog": true,
   "ytsDomains": "https://yts.lt, https://yts.am",
   "tpbDomains": "https://apibay.org, https://thepiratebay.zone, https://pirate-proxy.mov, https://tpb.party",
   "eztvDomains": "https://eztvx.to",
   "nyaaDomains": "https://nyaa.net, https://nyaa.media",
   "kkphimDomains": "https://phimapi.com",
+  "hh3dDomains": "https://hoathinh3d.ee, https://hoathinh3d.cv, https://hoathinh3d.in",
   "customSources": [
     {
       "id": "custom_sukebei",

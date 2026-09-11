@@ -32,6 +32,11 @@ from scrapers.kkphim import (
     fetch_kkphim_streams_by_id,
     search_kkphim_streams_for_imdb
 )
+from scrapers.hoathinh3d import (
+    fetch_hh3d_catalog,
+    fetch_hh3d_meta,
+    fetch_hh3d_streams_by_id
+)
 
 app = FastAPI(title="Nuvio Addon Studio")
 
@@ -157,6 +162,18 @@ def build_manifest(config: dict) -> dict:
             }
         ])
 
+    # HoatHinh3D Catalog (HH3D - Hoạt Hình 3D Trung Quốc)
+    if "hh3d" in config.get("enabledProviders", []) and config.get("enableHh3dCatalog", True):
+        catalogs.append({
+            "type": "series",
+            "id": "hh3d_donghua",
+            "name": "🇻🇳 Hoạt Hình 3D Trung Quốc (HH3D)",
+            "extra": [
+                {"name": "search", "isRequired": False},
+                {"name": "skip", "isRequired": False}
+            ]
+        })
+
     # Torrent Search Catalogs
     catalogs.extend([
         {
@@ -181,10 +198,10 @@ def build_manifest(config: dict) -> dict:
         "id": "org.nuvio.custom.torrents",
         "version": version,
         "name": name,
-        "description": f"Addon xem phim {name} trên Nuvio & Stremio - Hỗ trợ Torrent P2P & Vietsub KKPhim HLS tốc độ cao",
+        "description": f"Addon xem phim {name} trên Nuvio & Stremio - Hỗ trợ Torrent P2P, Vietsub KKPhim & Hoạt Hình 3D",
         "resources": ["stream", "catalog", "meta"],
         "types": ["movie", "series"],
-        "idPrefixes": ["tt", "kitsu", "torrent:", "kk:"],
+        "idPrefixes": ["tt", "kitsu", "torrent:", "kk:", "hh3d:"],
         "catalogs": catalogs
     }
 
@@ -340,6 +357,13 @@ async def handle_catalog_request(config: dict, item_type: str, catalog_id: str, 
         kk_metas = await fetch_kkphim_catalog(catalog_id, page=page, search=query)
         return {"metas": kk_metas}
 
+    # TH0.1: Yeu cau Catalog HoatHinh3D (Donghua Trung Quoc)
+    if catalog_id == "hh3d_donghua":
+        hh3d_doms = config.get("hh3dDomains", "")
+        print(f"\n[CATALOG HH3D] >>> Yeu cau catalog HH3D, Trang={page}, Tu khoa='{query}'")
+        hh3d_metas = await fetch_hh3d_catalog(page=page, search=query, domains_str=hh3d_doms)
+        return {"metas": hh3d_metas}
+
     # TH1: Nguoi dung dan Link Magnet hoac chuoi 40 ky tu infoHash
     if magnet_hash:
         print(f"[CATALOG SEARCH] -> Nhan dien duoc Link Magnet/Hash: {magnet_hash}")
@@ -366,7 +390,7 @@ async def handle_catalog_request(config: dict, item_type: str, catalog_id: str, 
 
     print(f"\n[CATALOG SEARCH] >>> Nuvio tim kiem trong Catalog: Type={item_type}, Query='{query}'")
 
-    # TH2: Tim kiem phim qua tu khoa tren ca KKPhim, ThePirateBay, Nyaa, Custom Sources
+    # TH2: Tim kiem phim qua tu khoa tren ca KKPhim, HH3D, ThePirateBay, Nyaa, Custom Sources
     tpb_domains = config.get("tpbDomains", "")
     nyaa_domains = config.get("nyaaDomains", "")
     custom_sources = config.get("customSources", [])
@@ -376,6 +400,10 @@ async def handle_catalog_request(config: dict, item_type: str, catalog_id: str, 
     # Tim kiem tren KKPhim neu duoc bat
     if "kkphim" in enabled_providers:
         tasks.append(fetch_kkphim_catalog("kk_search", search=query))
+
+    # Tim kiem tren HoatHinh3D neu duoc bat
+    if "hh3d" in enabled_providers:
+        tasks.append(fetch_hh3d_catalog(search=query, domains_str=config.get("hh3dDomains", "")))
 
     tasks.append(fetch_tpb_streams(query, tpb_domains))
     tasks.append(fetch_nyaa_streams(query, nyaa_domains))
@@ -391,8 +419,8 @@ async def handle_catalog_request(config: dict, item_type: str, catalog_id: str, 
     for r in results:
         if isinstance(r, list):
             for t in r:
-                # Neu la item tu KKPhim
-                if t.get("id", "").startswith("kk:"):
+                # Neu la item tu KKPhim hoac HH3D
+                if t.get("id", "").startswith("kk:") or t.get("id", "").startswith("hh3d:"):
                     metas.append(t)
                     continue
 
@@ -462,6 +490,16 @@ async def meta_detail(item_type: str, item_id: str, config: Optional[str] = None
             return {"meta": meta}
         return {"meta": {}}
 
+    # Chi tiet phim tu HoatHinh3D (Donghua Trung Quoc)
+    if item_id.startswith("hh3d:"):
+        cfg = decode_config(config) if config else load_saved_config()
+        hh3d_doms = cfg.get("hh3dDomains", "")
+        print(f"\n[META HH3D] >>> Lay thong tin chi tiet HoatHinh3D: {item_id}")
+        meta = await fetch_hh3d_meta(item_id, domains_str=hh3d_doms)
+        if meta:
+            return {"meta": meta}
+        return {"meta": {}}
+
     if item_id.startswith("torrent:"):
         h = item_id.replace("torrent:", "").lower()
         cached = torrent_meta_cache.get(h, {})
@@ -493,6 +531,15 @@ async def handle_stream_request(config: dict, item_type: str, item_id: str) -> d
         for s in kk_streams:
             s["name"] = f"{addon_name}\n{s.get('name', 'KKPhim')}"
         return {"streams": kk_streams}
+
+    # TH0.1: Click vao phim tu HoatHinh3D Catalog (id: hh3d:slug hoac hh3d:slug:ep)
+    if item_id.startswith("hh3d:"):
+        hh3d_doms = config.get("hh3dDomains", "")
+        print(f"[ADDON LOG] <<< Phat truc tiep tu HoatHinh3D: {item_id}")
+        hh3d_streams = await fetch_hh3d_streams_by_id(item_id, domains_str=hh3d_doms)
+        for s in hh3d_streams:
+            s["name"] = f"{addon_name}\n{s.get('name', 'HH3D')}"
+        return {"streams": hh3d_streams}
 
     # TH1: Click vao ket qua tim kiem Torrent truc tiep tu Catalog
     if item_id.startswith("torrent:"):

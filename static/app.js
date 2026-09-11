@@ -28,7 +28,9 @@ function getConfiguration() {
     if (document.getElementById("src_eztv")?.checked) enabledProviders.push("eztv");
     if (document.getElementById("src_nyaa")?.checked) enabledProviders.push("nyaa");
     if (document.getElementById("src_kkphim")?.checked) enabledProviders.push("kkphim");
+    if (document.getElementById("src_hh3d")?.checked) enabledProviders.push("hh3d");
     const enableKkphimCatalog = document.getElementById("enableKkphimCatalog")?.checked ?? true;
+    const enableHh3dCatalog = document.getElementById("enableHh3dCatalog")?.checked ?? true;
 
     // Tên miền của từng nguồn
     const ytsDomains = document.getElementById("ytsDomains")?.value.trim() || "";
@@ -36,6 +38,7 @@ function getConfiguration() {
     const eztvDomains = document.getElementById("eztvDomains")?.value.trim() || "";
     const nyaaDomains = document.getElementById("nyaaDomains")?.value.trim() || "";
     const kkphimDomains = document.getElementById("kkphimDomains")?.value.trim() || "https://phimapi.com";
+    const hh3dDomains = document.getElementById("hh3dDomains")?.value.trim() || "https://hoathinh3d.ee, https://hoathinh3d.cv, https://hoathinh3d.in";
 
     // Nguồn tùy chỉnh được sắp xếp thành các Card cố định trong Lưới
     const customSources = [];
@@ -66,7 +69,9 @@ function getConfiguration() {
         eztvDomains,
         nyaaDomains,
         kkphimDomains,
+        hh3dDomains,
         enableKkphimCatalog,
+        enableHh3dCatalog,
         customSources
     };
 }
@@ -411,7 +416,9 @@ async function loadInitialConfig() {
             if (document.getElementById("src_eztv")) document.getElementById("src_eztv").checked = provs.includes("eztv");
             if (document.getElementById("src_nyaa")) document.getElementById("src_nyaa").checked = provs.includes("nyaa");
             if (document.getElementById("src_kkphim")) document.getElementById("src_kkphim").checked = provs.includes("kkphim");
+            if (document.getElementById("src_hh3d")) document.getElementById("src_hh3d").checked = provs.includes("hh3d");
             if (document.getElementById("enableKkphimCatalog")) document.getElementById("enableKkphimCatalog").checked = cfg.enableKkphimCatalog ?? true;
+            if (document.getElementById("enableHh3dCatalog")) document.getElementById("enableHh3dCatalog").checked = cfg.enableHh3dCatalog ?? true;
 
             // Mirrors
             if (cfg.ytsDomains && document.getElementById("ytsDomains")) document.getElementById("ytsDomains").value = cfg.ytsDomains;
@@ -419,6 +426,7 @@ async function loadInitialConfig() {
             if (cfg.eztvDomains && document.getElementById("eztvDomains")) document.getElementById("eztvDomains").value = cfg.eztvDomains;
             if (cfg.nyaaDomains && document.getElementById("nyaaDomains")) document.getElementById("nyaaDomains").value = cfg.nyaaDomains;
             if (cfg.kkphimDomains && document.getElementById("kkphimDomains")) document.getElementById("kkphimDomains").value = cfg.kkphimDomains;
+            if (cfg.hh3dDomains && document.getElementById("hh3dDomains")) document.getElementById("hh3dDomains").value = cfg.hh3dDomains;
 
             // Nguồn tùy chỉnh trong lưới
             document.querySelectorAll(".custom-source-box").forEach(el => el.remove());

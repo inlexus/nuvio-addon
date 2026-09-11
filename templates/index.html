@@ -205,6 +205,37 @@
                         </div>
                     </div>
 
+                    <!-- Source 6: Hoạt Hình 3D (HH3D) -->
+                    <div class="source-box" id="box_hh3d">
+                        <div class="source-top">
+                            <div class="source-title-wrap">
+                                <span class="source-icon">⚔️</span>
+                                <div>
+                                    <div class="source-title">Hoạt Hình 3D (HH3D)</div>
+                                    <span class="type-pill" style="background: rgba(168, 85, 247, 0.15); color: #c084fc; border: 1px solid rgba(168, 85, 247, 0.3);">🇨🇳 3D Donghua Trung Quốc</span>
+                                </div>
+                            </div>
+                            <label class="switch" title="Bật / Tắt nguồn này">
+                                <input type="checkbox" id="src_hh3d" checked>
+                                <span class="slider"></span>
+                            </label>
+                        </div>
+                        <div class="source-content">
+                            <label>Tên miền / Mirrors (tùy ý dán link mới nếu bị đổi tên miền):</label>
+                            <div class="input-with-btn">
+                                <input type="text" id="hh3dDomains" value="https://hoathinh3d.ee, https://hoathinh3d.cv, https://hoathinh3d.in">
+                                <button type="button" class="btn-test" onclick="testDomainInput('hh3dDomains', 'hh3d_status')">⚡ Kiểm tra</button>
+                            </div>
+                            <div class="test-result" id="hh3d_status"></div>
+                            <div style="margin-top: 10px;">
+                                <label class="checkbox-item" style="font-size: 0.82rem; color: #94a3b8; display: flex; align-items: center; gap: 8px; cursor: pointer;">
+                                    <input type="checkbox" id="enableHh3dCatalog" checked>
+                                    <span>Hiển thị Danh mục Hoạt Hình 3D trên Trang chủ Nuvio</span>
+                                </label>
+                            </div>
+                        </div>
+                    </div>
+
                     <!-- Thẻ Thêm Nguồn Dạng Ô Cố Định Trong Lưới -->
                     <div class="source-box add-new-card" id="addNewCardBtn" onclick="openAddSourceModal('custom')">
                         <div class="add-icon">➕</div>
