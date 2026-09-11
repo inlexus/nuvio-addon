@@ -247,9 +247,9 @@ async def fetch_hh3d_streams_by_id(item_id: str, domains_str: str = "") -> List[
 
     # 1. Trích xuất các server gốc từ HH3D (4K Vietsub, 1080P Vietsub, 4K Thuyết Minh, 1080P Thuyết Minh)
     server_queries = [
-        ("1", "vip4kv2", "4K Vietsub", "💎 [HH3D Gốc] 4K Vietsub (VIP 4K Server)"),
+        ("1", "vip4kv2", "4K Vietsub", "💎 [HH3D Gốc] 4K Vietsub (Server VIP 4K)"),
         ("1", "pro", "1080P Vietsub", "⚡ [HH3D Gốc] 1080P Vietsub (Server Pro)"),
-        ("2", "vip4kv2", "4K Thuyết Minh", "🎙️ [HH3D Gốc] 4K Thuyết Minh (VIP 4K Server)"),
+        ("2", "vip4kv2", "4K Thuyết Minh", "🎙️ [HH3D Gốc] 4K Thuyết Minh (Server VIP 4K)"),
         ("2", "pro", "1080P Thuyết Minh", "🎙️ [HH3D Gốc] 1080P Thuyết Minh (Server Pro)")
     ]
 
@@ -268,10 +268,13 @@ async def fetch_hh3d_streams_by_id(item_id: str, domains_str: str = "") -> List[
                         if m:
                             u = m.group(1).strip()
                             if u and not u.endswith("/embed/v/") and not u.endswith("/embed/vt/") and "not-found" not in u:
+                                # streamfree.vip chan truy cap truc tiep neu khong co Referer hoathinh3d.ee.
+                                # Vi the, dieu huong qua URL xem phim chinh thuc cua tap va server de xem muot ma 100%!
+                                official_watch_url = f"{dom}/xem-phim-{clean_slug}/tap-{ep}-sv{sv}.html"
                                 return {
                                     "name": f"HH3D Gốc\n{short_name}",
-                                    "title": f"🎬 {title} (Tập {ep:02d})\n{label}\n🌐 Xem qua Web Player bảo mật",
-                                    "externalUrl": u
+                                    "title": f"🎬 {title} (Tập {ep:02d})\n{label}\n🌐 Mở xem trực tiếp trên {dom.replace('https://', '')}",
+                                    "externalUrl": official_watch_url
                                 }
                     except Exception:
                         pass
@@ -305,17 +308,17 @@ async def fetch_hh3d_streams_by_id(item_id: str, domains_str: str = "") -> List[
                     "url": m3u8_url
                 })
 
-            # 3. Kế tiếp: Các server gốc từ website Hoạt Hình 3D (4K & 1080P)
-            streams.extend(hh3d_sv_streams)
+            # 3. Kế tiếp: Các server gốc từ website Hoạt Hình 3D (4K & 1080P - Đã trỏ đúng Referer)
+            # Khử trùng lặp URL xem phim
+            seen_urls = set()
+            for sv_item in hh3d_sv_streams:
+                u = sv_item.get("externalUrl")
+                if u and u not in seen_urls:
+                    seen_urls.add(u)
+                    streams.append(sv_item)
+                elif not u:
+                    streams.append(sv_item)
 
-            # 4. Cuối cùng: Link trực tiếp mở bài viết trên trang web HH3D
-            web_link = f"{dom}/xem-phim-{clean_slug}/tap-{ep}-sv1.html"
-            clean_dom = dom.replace("https://", "").replace("http://", "")
-            streams.append({
-                "name": f"HH3D Gốc\nWeb Browser",
-                "title": f"🎬 {title} (Tập {ep:02d})\n🌐 Mở trực tiếp trên website {clean_dom}",
-                "externalUrl": web_link
-            })
     except Exception as e:
         print(f"[HH3D LOG] Lỗi khi trích xuất stream: {e}")
 
