@@ -537,8 +537,6 @@ async def handle_stream_request(config: dict, item_type: str, item_id: str) -> d
         hh3d_doms = config.get("hh3dDomains", "")
         print(f"[ADDON LOG] <<< Phat truc tiep tu HoatHinh3D: {item_id}")
         hh3d_streams = await fetch_hh3d_streams_by_id(item_id, domains_str=hh3d_doms)
-        for s in hh3d_streams:
-            s["name"] = f"{addon_name}\n{s.get('name', 'HH3D')}"
         return {"streams": hh3d_streams}
 
     # TH1: Click vao ket qua tim kiem Torrent truc tiep tu Catalog

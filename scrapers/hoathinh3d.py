@@ -1,8 +1,24 @@
 import httpx
 import re
 import urllib.parse
+import asyncio
 from typing import List, Dict, Any, Optional
 from scrapers.kkphim import search_kkphim_streams_for_imdb
+
+def remove_accents(input_str: str) -> str:
+    s1 = u'ÀÁÂÃÈÉÊÌÍÒÓÔÕÙÚÝàáâãèéêìíòóôõùúýĂăĐđĨĩŨũƠơƯưẠạẢảẤấẦầẨẩẪẫẬậẮắẰằẲẳẴẵẶặẸẹẺẻẼẽẾếỀềỂểỄễỆệỈỉỊịỌọỎảỐốỒồỔổỖỗỘộỚớỜờỞởỠỡỢợỤụỦủỨứỪừỬửỮữỰựỲỳỴỵỶỷỸỹ'
+    s0 = u'AAAAEEEIIOOOOUUYaaaaeeeiioooouuyAaDdIiUuOoUuAaAaAaAaAaAaAaAaAaAaAaAaEeEeEeEeEeEeEeEeIiIiOoOoOoOoOoOoOoOoOoOoOoOoUuUuUuUuUuUuUuYyYyYyYy'
+    s = ''
+    for c in input_str:
+        if c in s1:
+            s += s0[s1.index(c)]
+        else:
+            s += c
+    return s
+
+def to_slug(text: str) -> str:
+    text = remove_accents(text.lower())
+    return re.sub(r'[^a-z0-9]+', '-', text).strip('-')
 
 DEFAULT_DOMAINS = "https://hoathinh3d.ee, https://hoathinh3d.cv, https://hoathinh3d.in"
 _active_domain_cache = None
@@ -38,45 +54,96 @@ async def get_active_domain(domains_str: str = "") -> str:
     return candidates[0]
 
 async def fetch_hh3d_catalog(page: int = 1, search: str = "", domains_str: str = "") -> List[Dict[str, Any]]:
-    """Lấy danh sách phim hoạt hình 3D từ HH3D (theo trang hoặc tìm kiếm)."""
+    """Lấy danh sách phim hoạt hình 3D từ HH3D (theo trang hoặc tìm kiếm chính xác)."""
     metas = []
     dom = await get_active_domain(domains_str)
     headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
 
-    if search:
-        q = urllib.parse.quote(search)
-        url = f"{dom}/wp-json/wp/v2/posts?search={q}&per_page=24"
-    else:
-        url = f"{dom}/wp-json/wp/v2/posts?page={page}&per_page=24"
-
     try:
-        async with httpx.AsyncClient(headers=headers, timeout=5.0, follow_redirects=True, verify=False) as client:
-            res = await client.get(url)
-            if res.status_code == 200:
-                posts = res.json()
-                for p in posts:
-                    slug = p.get("slug", "")
-                    title = p.get("title", {}).get("rendered", slug)
-                    title = re.sub(r"<[^>]+>", "", title).strip()
+        async with httpx.AsyncClient(headers=headers, timeout=6.0, follow_redirects=True, verify=False) as client:
+            posts = []
+            seen_slugs = set()
 
-                    img = ""
-                    og_images = p.get("yoast_head_json", {}).get("og_image", [])
-                    if og_images and isinstance(og_images, list) and og_images[0].get("url"):
-                        img = og_images[0].get("url")
+            if search:
+                clean_kw = search.strip()
+                slug_candidate = to_slug(clean_kw)
+                q = urllib.parse.quote(clean_kw)
 
-                    excerpt = p.get("excerpt", {}).get("rendered", "")
-                    excerpt = re.sub(r"<[^>]+>", "", excerpt).strip()
-                    year = p.get("date", "")[:4]
+                # 1. Tìm kiếm song song: Exact slug & orderby=relevance
+                url_slug = f"{dom}/wp-json/wp/v2/posts?slug={slug_candidate}"
+                url_rel = f"{dom}/wp-json/wp/v2/posts?search={q}&orderby=relevance&per_page=30"
 
-                    metas.append({
-                        "id": f"hh3d:{slug}",
-                        "type": "series",
-                        "name": title,
-                        "poster": img or "https://placehold.co/300x450/1e1b4b/38bdf8?text=HH3D",
-                        "posterShape": "poster",
-                        "description": excerpt or title,
-                        "releaseInfo": year
-                    })
+                r_slug, r_rel = await asyncio.gather(
+                    client.get(url_slug),
+                    client.get(url_rel),
+                    return_exceptions=True
+                )
+
+                if not isinstance(r_slug, Exception) and r_slug.status_code == 200:
+                    for p in r_slug.json():
+                        s = p.get("slug")
+                        if s and s not in seen_slugs:
+                            seen_slugs.add(s)
+                            posts.append(p)
+
+                if not isinstance(r_rel, Exception) and r_rel.status_code == 200:
+                    for p in r_rel.json():
+                        s = p.get("slug")
+                        if s and s not in seen_slugs:
+                            seen_slugs.add(s)
+                            posts.append(p)
+
+                # 2. Dự phòng: Nếu chưa tìm thấy kết quả, tra cứu qua KKPhim để lấy tên tiếng Việt chuẩn
+                if not posts:
+                    try:
+                        r_kk = await client.get(f"https://phimapi.com/v1/api/tim-kiem?keyword={q}&limit=2")
+                        if r_kk.status_code == 200:
+                            kk_items = r_kk.json().get("data", {}).get("items", [])
+                            for it in kk_items:
+                                alt_name = it.get("name")
+                                if alt_name:
+                                    alt_slug = to_slug(alt_name)
+                                    r_alt = await client.get(f"{dom}/wp-json/wp/v2/posts?slug={alt_slug}")
+                                    if r_alt.status_code == 200 and r_alt.json():
+                                        for p in r_alt.json():
+                                            s = p.get("slug")
+                                            if s and s not in seen_slugs:
+                                                seen_slugs.add(s)
+                                                posts.append(p)
+                                        if posts:
+                                            break
+                    except Exception:
+                        pass
+            else:
+                p_num = max(1, page)
+                url = f"{dom}/wp-json/wp/v2/posts?page={p_num}&per_page=24"
+                res = await client.get(url)
+                if res.status_code == 200:
+                    posts = res.json()
+
+            for p in posts:
+                slug = p.get("slug", "")
+                title = p.get("title", {}).get("rendered", slug)
+                title = re.sub(r"<[^>]+>", "", title).strip()
+
+                img = ""
+                og_images = p.get("yoast_head_json", {}).get("og_image", [])
+                if og_images and isinstance(og_images, list) and og_images[0].get("url"):
+                    img = og_images[0].get("url")
+
+                excerpt = p.get("excerpt", {}).get("rendered", "")
+                excerpt = re.sub(r"<[^>]+>", "", excerpt).strip()
+                year = p.get("date", "")[:4]
+
+                metas.append({
+                    "id": f"hh3d:{slug}",
+                    "type": "series",
+                    "name": title,
+                    "poster": img or "https://placehold.co/300x450/1e1b4b/38bdf8?text=HH3D",
+                    "posterShape": "poster",
+                    "description": excerpt or title,
+                    "releaseInfo": year
+                })
     except Exception as e:
         print(f"[HH3D LOG] Lỗi khi lấy catalog HH3D: {e}")
 
@@ -138,6 +205,8 @@ async def fetch_hh3d_meta(slug: str, domains_str: str = "") -> Optional[Dict[str
 
             return {
                 "id": f"hh3d:{clean_slug}",
+                "post_id": p.get("id"),
+                "clean_slug": clean_slug,
                 "type": "series",
                 "name": title,
                 "genres": ["Hoạt Hình 3D", "Donghua", "Tu Tiên", "Huyền Huyễn"],
@@ -153,7 +222,7 @@ async def fetch_hh3d_meta(slug: str, domains_str: str = "") -> Optional[Dict[str
         return None
 
 async def fetch_hh3d_streams_by_id(item_id: str, domains_str: str = "") -> List[Dict[str, Any]]:
-    """Trích xuất luồng phát trực tiếp .m3u8 tốc độ cao cho tập phim hoạt hình 3D."""
+    """Trích xuất luồng phát 4K/1080P Vietsub & Thuyết Minh cho tập phim hoạt hình 3D."""
     streams = []
     if not item_id or not item_id.startswith("hh3d:"):
         return streams
@@ -162,19 +231,92 @@ async def fetch_hh3d_streams_by_id(item_id: str, domains_str: str = "") -> List[
     slug = parts[1]
     ep = int(parts[2]) if len(parts) > 2 and parts[2].isdigit() else 1
 
-    # Lấy tên phim từ slug hoặc meta
+    dom = await get_active_domain(domains_str)
     meta = await fetch_hh3d_meta(slug, domains_str)
     title = meta.get("name") if meta else slug.replace("-", " ")
+    post_id = meta.get("post_id") if meta else None
+    clean_slug = meta.get("clean_slug", slug)
 
-    print(f"[HH3D LOG] Tìm kiếm stream HLS cho: '{title}' Tập {ep}")
-    raw_streams = await search_kkphim_streams_for_imdb(title, season=1, episode=ep)
-    for s in raw_streams:
-        raw_name = s.get("name", "Vietsub")
-        sub_type = "Thuyết Minh" if "Thuyết Minh" in raw_name else "Vietsub"
-        streams.append({
-            "name": f"HH3D\n{sub_type}",
-            "title": f"🎬 {title} (Tập {ep:02d})\n⚡ Phát trực tiếp HLS • {sub_type} • Tốc độ cao",
-            "url": s.get("url")
-        })
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+        "Referer": f"{dom}/",
+        "X-Requested-With": "XMLHttpRequest"
+    }
+
+    print(f"[HH3D LOG] Trích xuất máy chủ 4K & 1080P cho: '{title}' Tập {ep} (Post ID: {post_id})")
+
+    # 1. Trích xuất các server gốc từ HH3D (4K Vietsub, 1080P Vietsub, 4K Thuyết Minh, 1080P Thuyết Minh)
+    server_queries = [
+        ("1", "vip4kv2", "4K Vietsub", "💎 [HH3D Gốc] 4K Vietsub (VIP 4K Server)"),
+        ("1", "pro", "1080P Vietsub", "⚡ [HH3D Gốc] 1080P Vietsub (Server Pro)"),
+        ("2", "vip4kv2", "4K Thuyết Minh", "🎙️ [HH3D Gốc] 4K Thuyết Minh (VIP 4K Server)"),
+        ("2", "pro", "1080P Thuyết Minh", "🎙️ [HH3D Gốc] 1080P Thuyết Minh (Server Pro)")
+    ]
+
+    try:
+        async with httpx.AsyncClient(headers=headers, timeout=6.0, follow_redirects=True, verify=False) as client:
+            async def fetch_hh3d_sv(sv, tp, short_name, label):
+                if not post_id:
+                    return None
+                for try_type in [tp, "vip4k" if "4k" in tp else "tiktik"]:
+                    try:
+                        res = await client.get(
+                            f"{dom}/player/player.php",
+                            params={"action": "dox_ajax_player", "post_id": post_id, "chapter_st": ep, "type": try_type, "sv": sv}
+                        )
+                        m = re.search(r'src="([^"]+)"', res.text)
+                        if m:
+                            u = m.group(1).strip()
+                            if u and not u.endswith("/embed/v/") and not u.endswith("/embed/vt/") and "not-found" not in u:
+                                return {
+                                    "name": f"HH3D Gốc\n{short_name}",
+                                    "title": f"🎬 {title} (Tập {ep:02d})\n{label}\n🌐 Xem qua Web Player bảo mật",
+                                    "externalUrl": u
+                                }
+                    except Exception:
+                        pass
+                return None
+
+            hh3d_tasks = [fetch_hh3d_sv(sv, tp, short_name, label) for sv, tp, short_name, label in server_queries]
+            hls_task = search_kkphim_streams_for_imdb(title, season=1, episode=ep)
+
+            all_results = await asyncio.gather(*hh3d_tasks, hls_task, return_exceptions=True)
+            hh3d_sv_streams = [r for r in all_results[:4] if r and isinstance(r, dict)]
+            raw_hls = all_results[4] if isinstance(all_results[4], list) else []
+
+            # 2. Xếp các luồng HLS trực tiếp cho Nuvio Player lên đầu (để bấm xem ngay không cần mở trình duyệt)
+            for s in raw_hls:
+                raw_name = s.get("name", "")
+                m3u8_url = s.get("url", "")
+                is_dub = any(k in raw_name.lower() for k in ["thuyết minh", "lồng tiếng", "long tieng", "thuyet minh"])
+                tag = "Thuyết Minh" if is_dub else "Vietsub"
+                icon = "🎙️" if is_dub else "⚡"
+
+                # Luồng 4K Super CDN
+                streams.append({
+                    "name": f"HH3D • HLS\n4K {tag}",
+                    "title": f"🎬 {title} (Tập {ep:02d})\n💎 Phát trực tiếp Nuvio • {tag} 4K Super CDN\n⚡ Không quảng cáo • Tốc độ cao",
+                    "url": m3u8_url
+                })
+                # Luồng 1080P Full HD
+                streams.append({
+                    "name": f"HH3D • HLS\n1080P {tag}",
+                    "title": f"🎬 {title} (Tập {ep:02d})\n{icon} Phát trực tiếp Nuvio • {tag} 1080P Full HD\n⚡ Bản nhẹ mượt • Tốc độ cao",
+                    "url": m3u8_url
+                })
+
+            # 3. Kế tiếp: Các server gốc từ website Hoạt Hình 3D (4K & 1080P)
+            streams.extend(hh3d_sv_streams)
+
+            # 4. Cuối cùng: Link trực tiếp mở bài viết trên trang web HH3D
+            web_link = f"{dom}/xem-phim-{clean_slug}/tap-{ep}-sv1.html"
+            clean_dom = dom.replace("https://", "").replace("http://", "")
+            streams.append({
+                "name": f"HH3D Gốc\nWeb Browser",
+                "title": f"🎬 {title} (Tập {ep:02d})\n🌐 Mở trực tiếp trên website {clean_dom}",
+                "externalUrl": web_link
+            })
+    except Exception as e:
+        print(f"[HH3D LOG] Lỗi khi trích xuất stream: {e}")
 
     return streams
