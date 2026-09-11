@@ -164,26 +164,30 @@ async def test_connection(url: str):
         if not target.startswith("http://") and not target.startswith("https://"):
             target = f"https://{target}"
         
-        clean_target = target.replace("{imdb}", "tt0145487").replace("{query}", "test").replace("{season}", "1").replace("{episode}", "1")
+        domain_name = target.split("//")[-1].split("/")[0]
+
+        # apibay.org chan trang chu (403) nhung API /q.php hoat dong 100%
+        if "apibay" in target or "pirate-proxy" in target:
+            clean_target = f"{target}/q.php?q=test"
+        else:
+            clean_target = target.replace("{imdb}", "tt0145487").replace("{query}", "test").replace("{season}", "1").replace("{episode}", "1")
+        
         start_time = asyncio.get_event_loop().time()
         try:
             res = await client.get(clean_target)
             latency = int((asyncio.get_event_loop().time() - start_time) * 1000)
 
-            if res.status_code == 403:
-                api_check = f"{target}/q.php?q=test"
-                res_api = await client.get(api_check)
-                if res_api.status_code == 200:
-                    domain_name = target.split("//")[-1].split("/")[0]
-                    return {"domain": domain_name, "status": "ok", "message": f"{domain_name}: API hoạt động ({latency}ms)"}
-                return {"domain": target, "status": "error", "message": f"{target}: HTTP {res.status_code}"}
-
             if res.status_code < 400:
-                domain_name = target.split("//")[-1].split("/")[0]
                 return {"domain": domain_name, "status": "ok", "message": f"{domain_name}: Tốt ({latency}ms)"}
-            return {"domain": target, "status": "warn", "message": f"{target}: HTTP {res.status_code}"}
+            
+            # Neu 403/404, thu kiem tra endpoint API hoac tim kiem
+            fallback_target = f"{target}/q.php?q=test"
+            res_api = await client.get(fallback_target)
+            if res_api.status_code == 200:
+                return {"domain": domain_name, "status": "ok", "message": f"{domain_name}: API Tốt ({latency}ms)"}
+
+            return {"domain": domain_name, "status": "warn", "message": f"{domain_name}: HTTP {res.status_code}"}
         except Exception as e:
-            domain_name = target.split("//")[-1].split("/")[0]
             return {"domain": domain_name, "status": "error", "message": f"{domain_name}: Lỗi kết nối ({type(e).__name__})"}
 
     async with httpx.AsyncClient(headers=headers, timeout=4.0, follow_redirects=True, verify=False) as client:
@@ -448,11 +452,11 @@ async def handle_stream_request(config: dict, item_type: str, item_id: str) -> d
         if item_type == "movie":
             search_key = imdb_id if imdb_id.startswith("tt") else title_query
             if search_key:
-                tasks.append(fetch_tpb_streams(search_key, tpb_domains))
+                tasks.append(fetch_tpb_streams(search_key, tpb_domains, title=title_query))
         elif item_type in ["series", "anime"]:
             search_key = title_query or (imdb_id if imdb_id.startswith("tt") else "")
             if search_key:
-                tasks.append(fetch_tpb_streams(search_key, tpb_domains, season=season, episode=episode))
+                tasks.append(fetch_tpb_streams(search_key, tpb_domains, season=season, episode=episode, title=title_query))
 
     # 3. Nguồn EZTV (Phim bộ / Series)
     if "eztv" in enabled_providers and item_type in ["series", "anime"] and imdb_id.startswith("tt"):

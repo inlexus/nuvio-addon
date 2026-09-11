@@ -17,7 +17,7 @@
     "nyaa"
   ],
   "ytsDomains": "https://yts.lt, https://yts.am",
-  "tpbDomains": "https://apibay.org",
+  "tpbDomains": "https://apibay.org, https://thepiratebay.zone, https://pirate-proxy.mov, https://tpb.party",
   "eztvDomains": "https://eztvx.to",
   "nyaaDomains": "https://nyaa.net, https://nyaa.media",
   "customSources": [

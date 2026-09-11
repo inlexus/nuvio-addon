@@ -21,7 +21,7 @@ DEFAULT_CONFIG = {
     "sortBy": "seeds",  # 'seeds' or 'quality'
     "ytsDomains": "https://yts.lt, https://yts.am, https://yts.bz, https://yts.mx",
     "eztvDomains": "https://eztvx.to, https://eztv.re, https://eztv.wf",
-    "tpbDomains": "https://apibay.org, https://pirateproxy.live, https://thepiratebay.zone",
+    "tpbDomains": "https://apibay.org, https://thepiratebay.zone, https://pirate-proxy.mov, https://tpb.party, https://pirateproxy.live",
     "nyaaDomains": "https://nyaa.net, https://nyaa.media, https://nyaa.si"
 }
 
