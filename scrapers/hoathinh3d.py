@@ -3,7 +3,15 @@ import re
 import urllib.parse
 import asyncio
 from typing import List, Dict, Any, Optional
-from scrapers.kkphim import search_kkphim_streams_for_imdb
+from scrapers.kkphim import search_kkphim_streams_for_imdb, fetch_kkphim_streams_by_id
+
+# Bảng tra cứu bí danh (alias) giữa HoatHinh3D và KKPhim cho các bộ Donghua đặc biệt
+HH3D_SLUG_ALIASES = {
+    "quy-bi-chi-chu": "chua-te-huyen-bi",
+    "quy-bi-chi-chu-phan-dac-biet": "chua-te-huyen-bi",
+    "chua-te-than-bi": "chua-te-huyen-bi",
+    "lord-of-the-mysteries": "chua-te-huyen-bi",
+}
 
 def remove_accents(input_str: str) -> str:
     s1 = u'ÀÁÂÃÈÉÊÌÍÒÓÔÕÙÚÝàáâãèéêìíòóôõùúýĂăĐđĨĩŨũƠơƯưẠạẢảẤấẦầẨẩẪẫẬậẮắẰằẲẳẴẵẶặẸẹẺẻẼẽẾếỀềỂểỄễỆệỈỉỊịỌọỎảỐốỒồỔổỖỗỘộỚớỜờỞởỠỡỢợỤụỦủỨứỪừỬửỮữỰựỲỳỴỵỶỷỸỹ'
@@ -184,6 +192,22 @@ async def fetch_hh3d_meta(slug: str, domains_str: str = "") -> Optional[Dict[str
             ep_matches = re.findall(r'href="[^"]*?/tap-(\d+)-sv\d+\.html"', r_page.text)
             unique_eps = sorted(set(int(ep) for ep in ep_matches if ep.isdigit()))
 
+            # Bổ sung danh sách tập từ KKPhim nếu có alias và KKPhim có nhiều tập hơn
+            alias_slug = HH3D_SLUG_ALIASES.get(clean_slug)
+            if alias_slug:
+                try:
+                    r_kk = await client.get(f"https://phimapi.com/phim/{alias_slug}")
+                    if r_kk.status_code == 200:
+                        kk_eps_data = r_kk.json().get("episodes", [])
+                        if kk_eps_data and kk_eps_data[0].get("server_data"):
+                            for ep_item in kk_eps_data[0]["server_data"]:
+                                m = re.search(r"\d+", ep_item.get("name", ""))
+                                if m:
+                                    unique_eps.append(int(m.group(0)))
+                            unique_eps = sorted(set(unique_eps))
+                except Exception:
+                    pass
+
             videos = []
             if unique_eps:
                 for ep in unique_eps:
@@ -281,11 +305,33 @@ async def fetch_hh3d_streams_by_id(item_id: str, domains_str: str = "") -> List[
                 return None
 
             hh3d_tasks = [fetch_hh3d_sv(sv, tp, short_name, label) for sv, tp, short_name, label in server_queries]
-            hls_task = search_kkphim_streams_for_imdb(title, season=1, episode=ep)
 
-            all_results = await asyncio.gather(*hh3d_tasks, hls_task, return_exceptions=True)
+            hls_tasks = []
+            # 1. Tra cứu trực tiếp theo danh mục bí danh nếu có (ví dụ: Quỷ Bí Chi Chủ -> Chúa Tể Huyền Bí)
+            alias_slug = HH3D_SLUG_ALIASES.get(clean_slug)
+            if alias_slug:
+                hls_tasks.append(fetch_kkphim_streams_by_id(f"kk:{alias_slug}:{ep}"))
+
+            # 2. Tìm kiếm qua tiêu đề trên KKPhim (tự động nhận diện Season 1, 2, 3... từ tiêu đề)
+            hls_tasks.append(search_kkphim_streams_for_imdb(title, season=None, episode=ep))
+
+            # 3. Tìm kiếm bằng clean_slug (loại bỏ gạch nối) nếu khác với title
+            slug_as_query = clean_slug.replace("-", " ")
+            if slug_as_query.lower() != title.lower() and to_slug(title) != clean_slug:
+                hls_tasks.append(search_kkphim_streams_for_imdb(slug_as_query, season=None, episode=ep))
+
+            all_results = await asyncio.gather(*hh3d_tasks, *hls_tasks, return_exceptions=True)
             hh3d_sv_streams = [r for r in all_results[:4] if r and isinstance(r, dict)]
-            raw_hls = all_results[4] if isinstance(all_results[4], list) else []
+
+            raw_hls = []
+            seen_m3u8 = set()
+            for r in all_results[4:]:
+                if isinstance(r, list):
+                    for s in r:
+                        u = s.get("url")
+                        if u and u not in seen_m3u8:
+                            seen_m3u8.add(u)
+                            raw_hls.append(s)
 
             # 2. Xếp các luồng HLS trực tiếp cho Nuvio Player lên đầu (để bấm xem ngay không cần mở trình duyệt)
             for s in raw_hls:
