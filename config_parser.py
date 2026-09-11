@@ -12,7 +12,8 @@ CONFIG_FILE = os.path.join(get_app_dir(), "config.json")
 
 DEFAULT_CONFIG = {
     "addonName": "Nuvio Free Torrents",
-    "enabledProviders": ["yts", "eztv", "tpb", "nyaa"],
+    "enabledProviders": ["yts", "eztv", "tpb", "nyaa", "kkphim"],
+    "enableKkphimCatalog": True,
     "customSources": [],
     "qualities": ["4k", "1080p", "720p", "480p"],
     "excludeCam": True,
@@ -22,7 +23,8 @@ DEFAULT_CONFIG = {
     "ytsDomains": "https://yts.lt, https://yts.am, https://yts.bz, https://yts.mx",
     "eztvDomains": "https://eztvx.to, https://eztv.re, https://eztv.wf",
     "tpbDomains": "https://apibay.org, https://thepiratebay.zone, https://pirate-proxy.mov, https://tpb.party, https://pirateproxy.live",
-    "nyaaDomains": "https://nyaa.net, https://nyaa.media, https://nyaa.si"
+    "nyaaDomains": "https://nyaa.net, https://nyaa.media, https://nyaa.si",
+    "kkphimDomains": "https://phimapi.com"
 }
 
 def load_saved_config() -> dict:

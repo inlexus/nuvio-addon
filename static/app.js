@@ -21,18 +21,21 @@ function getConfiguration() {
     if (document.getElementById("q_720p")?.checked) qualities.push("720p");
     if (document.getElementById("q_480p")?.checked) qualities.push("480p");
 
-    // 4 Nguồn tích hợp sẵn
+    // 5 Nguồn tích hợp sẵn
     const enabledProviders = [];
     if (document.getElementById("src_yts")?.checked) enabledProviders.push("yts");
     if (document.getElementById("src_tpb")?.checked) enabledProviders.push("tpb");
     if (document.getElementById("src_eztv")?.checked) enabledProviders.push("eztv");
     if (document.getElementById("src_nyaa")?.checked) enabledProviders.push("nyaa");
+    if (document.getElementById("src_kkphim")?.checked) enabledProviders.push("kkphim");
+    const enableKkphimCatalog = document.getElementById("enableKkphimCatalog")?.checked ?? true;
 
     // Tên miền của từng nguồn
     const ytsDomains = document.getElementById("ytsDomains")?.value.trim() || "";
     const tpbDomains = document.getElementById("tpbDomains")?.value.trim() || "";
     const eztvDomains = document.getElementById("eztvDomains")?.value.trim() || "";
     const nyaaDomains = document.getElementById("nyaaDomains")?.value.trim() || "";
+    const kkphimDomains = document.getElementById("kkphimDomains")?.value.trim() || "https://phimapi.com";
 
     // Nguồn tùy chỉnh được sắp xếp thành các Card cố định trong Lưới
     const customSources = [];
@@ -62,6 +65,8 @@ function getConfiguration() {
         tpbDomains,
         eztvDomains,
         nyaaDomains,
+        kkphimDomains,
+        enableKkphimCatalog,
         customSources
     };
 }
@@ -400,17 +405,20 @@ async function loadInitialConfig() {
             if (document.getElementById("excludeCam")) document.getElementById("excludeCam").checked = cfg.excludeCam ?? true;
 
             // Nguồn tích hợp
-            const provs = cfg.enabledProviders || ["yts", "tpb", "eztv", "nyaa"];
+            const provs = cfg.enabledProviders || ["yts", "tpb", "eztv", "nyaa", "kkphim"];
             if (document.getElementById("src_yts")) document.getElementById("src_yts").checked = provs.includes("yts");
             if (document.getElementById("src_tpb")) document.getElementById("src_tpb").checked = provs.includes("tpb");
             if (document.getElementById("src_eztv")) document.getElementById("src_eztv").checked = provs.includes("eztv");
             if (document.getElementById("src_nyaa")) document.getElementById("src_nyaa").checked = provs.includes("nyaa");
+            if (document.getElementById("src_kkphim")) document.getElementById("src_kkphim").checked = provs.includes("kkphim");
+            if (document.getElementById("enableKkphimCatalog")) document.getElementById("enableKkphimCatalog").checked = cfg.enableKkphimCatalog ?? true;
 
             // Mirrors
             if (cfg.ytsDomains && document.getElementById("ytsDomains")) document.getElementById("ytsDomains").value = cfg.ytsDomains;
             if (cfg.tpbDomains && document.getElementById("tpbDomains")) document.getElementById("tpbDomains").value = cfg.tpbDomains;
             if (cfg.eztvDomains && document.getElementById("eztvDomains")) document.getElementById("eztvDomains").value = cfg.eztvDomains;
             if (cfg.nyaaDomains && document.getElementById("nyaaDomains")) document.getElementById("nyaaDomains").value = cfg.nyaaDomains;
+            if (cfg.kkphimDomains && document.getElementById("kkphimDomains")) document.getElementById("kkphimDomains").value = cfg.kkphimDomains;
 
             // Nguồn tùy chỉnh trong lưới
             document.querySelectorAll(".custom-source-box").forEach(el => el.remove());

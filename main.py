@@ -26,6 +26,12 @@ from scrapers.eztv import fetch_eztv_streams
 from scrapers.nyaa import fetch_nyaa_streams
 from scrapers.tpb import fetch_tpb_streams
 from scrapers.custom import fetch_custom_source
+from scrapers.kkphim import (
+    fetch_kkphim_catalog,
+    fetch_kkphim_meta,
+    fetch_kkphim_streams_by_id,
+    search_kkphim_streams_for_imdb
+)
 
 app = FastAPI(title="Nuvio Addon Studio")
 
@@ -107,33 +113,79 @@ async def get_meta_title(item_type: str, item_id: str) -> str:
 def build_manifest(config: dict) -> dict:
     name = config.get("addonName") or "Nuvio Free Torrents"
     name_hash = abs(hash(name)) % 1000
-    version = f"1.3.{name_hash}"
-    return {
-        "id": "org.nuvio.custom.torrents",
-        "version": version,
-        "name": name,
-        "description": f"Addon torrent cho {name} trên Nuvio & Stremio",
-        "resources": ["stream", "catalog", "meta"],
-        "types": ["movie", "series"],
-        "idPrefixes": ["tt", "kitsu", "torrent:"],
-        "catalogs": [
+    version = f"1.4.{name_hash}"
+
+    catalogs = []
+    # KKPhim Catalogs (Phim Vietsub / Thuyết minh trực tiếp tốc độ cao)
+    if "kkphim" in config.get("enabledProviders", []) and config.get("enableKkphimCatalog", True):
+        catalogs.extend([
             {
                 "type": "movie",
-                "id": "torrent_search_movie",
-                "name": f"{name} (Phim Lẻ)",
+                "id": "kk_phim_moi",
+                "name": "🇻🇳 Phim Mới Cập Nhật (KKPhim)",
                 "extra": [
-                    {"name": "search", "isRequired": False}
+                    {"name": "search", "isRequired": False},
+                    {"name": "skip", "isRequired": False}
+                ]
+            },
+            {
+                "type": "movie",
+                "id": "kk_phim_le",
+                "name": "🇻🇳 Phim Lẻ Vietsub (KKPhim)",
+                "extra": [
+                    {"name": "search", "isRequired": False},
+                    {"name": "skip", "isRequired": False}
                 ]
             },
             {
                 "type": "series",
-                "id": "torrent_search_series",
-                "name": f"{name} (Phim Bộ)",
+                "id": "kk_phim_bo",
+                "name": "🇻🇳 Phim Bộ Vietsub (KKPhim)",
                 "extra": [
-                    {"name": "search", "isRequired": False}
+                    {"name": "search", "isRequired": False},
+                    {"name": "skip", "isRequired": False}
+                ]
+            },
+            {
+                "type": "series",
+                "id": "kk_hoat_hinh",
+                "name": "🇻🇳 Hoạt Hình & Anime (KKPhim)",
+                "extra": [
+                    {"name": "search", "isRequired": False},
+                    {"name": "skip", "isRequired": False}
                 ]
             }
-        ]
+        ])
+
+    # Torrent Search Catalogs
+    catalogs.extend([
+        {
+            "type": "movie",
+            "id": "torrent_search_movie",
+            "name": f"{name} (Tìm Torrent Phim Lẻ)",
+            "extra": [
+                {"name": "search", "isRequired": False}
+            ]
+        },
+        {
+            "type": "series",
+            "id": "torrent_search_series",
+            "name": f"{name} (Tìm Torrent Phim Bộ)",
+            "extra": [
+                {"name": "search", "isRequired": False}
+            ]
+        }
+    ])
+
+    return {
+        "id": "org.nuvio.custom.torrents",
+        "version": version,
+        "name": name,
+        "description": f"Addon xem phim {name} trên Nuvio & Stremio - Hỗ trợ Torrent P2P & Vietsub KKPhim HLS tốc độ cao",
+        "resources": ["stream", "catalog", "meta"],
+        "types": ["movie", "series"],
+        "idPrefixes": ["tt", "kitsu", "torrent:", "kk:"],
+        "catalogs": catalogs
     }
 
 # 1. Trang Web UI Cấu hình
@@ -248,24 +300,45 @@ async def manifest_configured(config: str):
     res.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
     return res
 
-# 4. Catalog Search Handler: Tìm kiếm phim TRỰC TIẾP từ Torrent (Kể cả không có trên IMDb)
+# 4. Catalog Search Handler: Hỗ trợ Catalog KKPhim & Tìm kiếm Torrent trực tiếp
 async def handle_catalog_request(config: dict, item_type: str, catalog_id: str, request: Request, extra_str: str = "", search_param: str = "") -> dict:
     raw_url = str(request.url) if request else ""
     
     # Kiem tra xem co phai dan magnet link hoac hash vao URL khong
     magnet_hash = parse_magnet_or_hash(raw_url)
     query = ""
+    skip = 0
     
     if not magnet_hash:
         query = search_param or ""
-        if not query and extra_str:
+        if extra_str:
             clean_extra = extra_str.replace(".json", "")
             if "search=" in clean_extra:
-                query = clean_extra.split("search=")[-1]
+                query = clean_extra.split("search=")[-1].split("&")[0]
+            if "skip=" in clean_extra:
+                try:
+                    skip = int(clean_extra.split("skip=")[-1].split("&")[0])
+                except Exception:
+                    pass
+        if request and hasattr(request, "query_params"):
+            if not query and "search" in request.query_params:
+                query = request.query_params.get("search", "")
+            if "skip" in request.query_params:
+                try:
+                    skip = int(request.query_params.get("skip", 0))
+                except Exception:
+                    pass
+
         query = urllib.parse.unquote(query).strip()
         magnet_hash = parse_magnet_or_hash(query)
 
-    print(f"\n[CATALOG SEARCH] >>> Nuvio tim kiem trong Catalog: Type={item_type}, Query='{query or raw_url}'")
+    page = (skip // 24) + 1
+
+    # TH0: Yeu cau Catalog KKPhim (Phim Moi Cap Nhat, Phim Le, Phim Bo, Hoat Hinh)
+    if catalog_id.startswith("kk_"):
+        print(f"\n[CATALOG KKPHIM] >>> Yeu cau catalog '{catalog_id}', Trang={page}, Tu khoa='{query}'")
+        kk_metas = await fetch_kkphim_catalog(catalog_id, page=page, search=query)
+        return {"metas": kk_metas}
 
     # TH1: Nguoi dung dan Link Magnet hoac chuoi 40 ky tu infoHash
     if magnet_hash:
@@ -291,15 +364,22 @@ async def handle_catalog_request(config: dict, item_type: str, catalog_id: str, 
     if not query:
         return {"metas": []}
 
-    # TH2: Tim kiem phim qua tu khoa tren cac nguon ThePirateBay, Nyaa, Custom Sources
+    print(f"\n[CATALOG SEARCH] >>> Nuvio tim kiem trong Catalog: Type={item_type}, Query='{query}'")
+
+    # TH2: Tim kiem phim qua tu khoa tren ca KKPhim, ThePirateBay, Nyaa, Custom Sources
     tpb_domains = config.get("tpbDomains", "")
     nyaa_domains = config.get("nyaaDomains", "")
     custom_sources = config.get("customSources", [])
+    enabled_providers = config.get("enabledProviders", [])
 
-    tasks = [
-        fetch_tpb_streams(query, tpb_domains),
-        fetch_nyaa_streams(query, nyaa_domains)
-    ]
+    tasks = []
+    # Tim kiem tren KKPhim neu duoc bat
+    if "kkphim" in enabled_providers:
+        tasks.append(fetch_kkphim_catalog("kk_search", search=query))
+
+    tasks.append(fetch_tpb_streams(query, tpb_domains))
+    tasks.append(fetch_nyaa_streams(query, nyaa_domains))
+
     params = {"imdb_id": "", "season": 1, "episode": 1, "query": query}
     for src in custom_sources:
         tasks.append(fetch_custom_source(src, params))
@@ -311,6 +391,11 @@ async def handle_catalog_request(config: dict, item_type: str, catalog_id: str, 
     for r in results:
         if isinstance(r, list):
             for t in r:
+                # Neu la item tu KKPhim
+                if t.get("id", "").startswith("kk:"):
+                    metas.append(t)
+                    continue
+
                 h = t.get("infoHash", "").lower()
                 if not h or h in seen:
                     continue
@@ -341,8 +426,8 @@ async def handle_catalog_request(config: dict, item_type: str, catalog_id: str, 
                     "releaseInfo": quality
                 })
 
-    print(f"[CATALOG SEARCH] <<< Da tra ve {len(metas)} ket qua torrent truc tiep cho Nuvio.")
-    return {"metas": metas[:20]}
+    print(f"[CATALOG SEARCH] <<< Da tra ve {len(metas)} ket qua hop le cho Nuvio.")
+    return {"metas": metas[:30]}
 
 # Catalog Endpoints (Mac dinh & Co cau hinh)
 @app.get("/catalog/{item_type}/{catalog_id}.json")
@@ -365,10 +450,18 @@ async def catalog_config_extra(config: str, item_type: str, catalog_id: str, ext
     cfg = decode_config(config)
     return await handle_catalog_request(cfg, item_type, catalog_id, request=request, extra_str=extra, search_param=search or "")
 
-# 5. Meta Endpoint: Tra ve chi tiet poster khi click vao torrent truc tiep
+# 5. Meta Endpoint: Tra ve chi tiet poster khi click vao item KKPhim hoac torrent truc tiep
 @app.get("/meta/{item_type}/{item_id}.json")
 @app.get("/{config}/meta/{item_type}/{item_id}.json")
 async def meta_detail(item_type: str, item_id: str, config: Optional[str] = None):
+    # Chi tiet phim tu KKPhim (Anh bia goc, anh nen, tom tat, danh sach tap)
+    if item_id.startswith("kk:"):
+        print(f"\n[META KKPHIM] >>> Lay thong tin chi tiet phim: {item_id}")
+        meta = await fetch_kkphim_meta(item_id)
+        if meta:
+            return {"meta": meta}
+        return {"meta": {}}
+
     if item_id.startswith("torrent:"):
         h = item_id.replace("torrent:", "").lower()
         cached = torrent_meta_cache.get(h, {})
@@ -391,6 +484,15 @@ async def meta_detail(item_type: str, item_id: str, config: Optional[str] = None
 # 6. Core Stream Handler
 async def handle_stream_request(config: dict, item_type: str, item_id: str) -> dict:
     print(f"\n[ADDON LOG] >>> Nuvio dang yeu cau stream: Type = {item_type}, ID = {item_id}")
+    addon_name = config.get("addonName") or "Nuvio Free Torrents"
+
+    # TH0: Click vao phim tu KKPhim Catalog (id: kk:slug hoac kk:slug:ep)
+    if item_id.startswith("kk:"):
+        print(f"[ADDON LOG] <<< Phat truc tiep tu KKPhim: {item_id}")
+        kk_streams = await fetch_kkphim_streams_by_id(item_id)
+        for s in kk_streams:
+            s["name"] = f"{addon_name}\n{s.get('name', 'KKPhim')}"
+        return {"streams": kk_streams}
 
     # TH1: Click vao ket qua tim kiem Torrent truc tiep tu Catalog
     if item_id.startswith("torrent:"):
@@ -401,14 +503,14 @@ async def handle_stream_request(config: dict, item_type: str, item_id: str) -> d
         return {
             "streams": [
                 {
-                    "name": "Direct Torrent\nSource",
+                    "name": f"{addon_name}\n[Direct Torrent]",
                     "title": f"{title}\n👤 {cached.get('seeds', 10)} seeds",
                     "infoHash": h
                 }
             ]
         }
 
-    enabled_providers = config.get("enabledProviders", ["yts", "eztv", "tpb", "nyaa"])
+    enabled_providers = config.get("enabledProviders", ["yts", "eztv", "tpb", "nyaa", "kkphim"])
     custom_sources = config.get("customSources", [])
     qualities = config.get("qualities", ["4k", "1080p", "720p", "480p"])
     exclude_cam = config.get("excludeCam", True)
@@ -439,6 +541,14 @@ async def handle_stream_request(config: dict, item_type: str, item_id: str) -> d
     nyaa_domains = config.get("nyaaDomains", "")
 
     tasks = []
+
+    # 0. Nguon KKPhim (HLS Vietsub / Thuyet minh phat truc tiep)
+    if "kkphim" in enabled_providers and title_query:
+        tasks.append(search_kkphim_streams_for_imdb(
+            title_query,
+            season=season if item_type in ["series", "anime"] else None,
+            episode=episode if item_type in ["series", "anime"] else None
+        ))
 
     # 1. Nguồn YTS (Phim lẻ / Movies)
     if "yts" in enabled_providers and item_type == "movie":
@@ -484,17 +594,22 @@ async def handle_stream_request(config: dict, item_type: str, item_id: str) -> d
 
     results = await asyncio.gather(*tasks, return_exceptions=True)
 
+    direct_streams = []
     all_streams = []
     seen_hashes = set()
 
     for res in results:
         if isinstance(res, list):
             for stream in res:
-                h = stream.get("infoHash", "").lower()
-                if not h or h in seen_hashes:
-                    continue
-                seen_hashes.add(h)
-                all_streams.append(stream)
+                if stream.get("url"):
+                    # Direct HLS stream tu KKPhim
+                    direct_streams.append(stream)
+                elif stream.get("infoHash"):
+                    h = stream.get("infoHash", "").lower()
+                    if not h or h in seen_hashes:
+                        continue
+                    seen_hashes.add(h)
+                    all_streams.append(stream)
 
     filtered = []
     for s in all_streams:
@@ -520,14 +635,20 @@ async def handle_stream_request(config: dict, item_type: str, item_id: str) -> d
 
     final_streams = filtered[:max_streams]
 
-    addon_name = config.get("addonName") or "Nuvio Free Torrents"
-
     response_streams = []
+    # 1. Them cac luong phat truc tiep HLS (KKPhim Vietsub) len hang dau
+    for ds in direct_streams:
+        raw_name = ds.get("name", "KKPhim\nVietsub")
+        response_streams.append({
+            "name": f"{addon_name}\n{raw_name}",
+            "title": ds.get("title", "⚡ Phát trực tiếp HLS Vietsub"),
+            "url": ds.get("url")
+        })
+
+    # 2. Them cac luong phat Torrent P2P
     for s in final_streams:
         raw_name = s.get("name", "Torrent")
         # Chuẩn hóa để hiển thị rõ ràng Tên Addon trên giao diện Nuvio:
-        # Dòng 1: Tên Addon của bạn (ví dụ: Miumiugaugau)
-        # Dòng 2: Nguồn & Độ phân giải (ví dụ: [YTS] 1080p, [TPB] 720p)
         if "\n" in raw_name:
             parts = raw_name.split("\n", 1)
             provider_part = parts[0].strip("[]")
