@@ -1,0 +1,339 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Nuvio Addon Studio - Quản Lý Nguồn & Tạo Addon</title>
+    <link rel="stylesheet" href="/static/style.css">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
+</head>
+<body>
+    <div class="container">
+        <!-- Header Dashboard -->
+        <header class="header">
+            <div class="logo">
+                <span class="logo-badge">PRO</span>
+                <h1>Nuvio Addon Studio</h1>
+            </div>
+            <p class="subtitle">Trung tâm quản lý nguồn torrent, kiểm tra kết nối thời gian thực và tạo Addon xem phim miễn phí cho Nuvio & Stremio</p>
+            
+            <div class="stats-bar">
+                <div class="stat-item">
+                    <span class="stat-dot"></span>
+                    <span>Server: <strong>127.0.0.1:7000</strong></span>
+                </div>
+                <div class="stat-item">
+                    <span>⚡ Nguồn tích hợp: <strong>4 Indexers (YTS, TPB, EZTV, Nyaa)</strong></span>
+                </div>
+                <div class="stat-item">
+                    <span>🛡️ Dự phòng: <strong>Tự động Failover</strong></span>
+                </div>
+            </div>
+        </header>
+
+        <main>
+            <!-- 1. Cấu hình cơ bản -->
+            <section class="card mb-4">
+                <div class="card-header-bar">
+                    <h2>⚙️ 1. Thiết lập Addon</h2>
+                    <span class="badge-tag">Cơ bản</span>
+                </div>
+                <div class="form-grid-3">
+                    <div class="form-group">
+                        <label for="addonName">Tên Addon trên Nuvio:</label>
+                        <input type="text" id="addonName" value="Nuvio Free Torrents" placeholder="Tên addon...">
+                    </div>
+                    <div class="form-group">
+                        <label for="minSeeds">Seeder tối thiểu:</label>
+                        <input type="number" id="minSeeds" value="1" min="0" max="50">
+                        <small>Ẩn torrent có seeder dưới mức này</small>
+                    </div>
+                    <div class="form-group">
+                        <label for="maxStreams">Số link tối đa / phim:</label>
+                        <input type="number" id="maxStreams" value="12" min="1" max="40">
+                        <small>Số kết quả hiển thị trên app</small>
+                    </div>
+                </div>
+            </section>
+
+            <!-- 2. Quản lý toàn bộ nguồn Torrent dạng Card Studio trong Lưới Cố Định -->
+            <section class="card mb-4">
+                <div class="card-header-bar">
+                    <div>
+                        <h2>🌐 2. Quản Lý Nguồn Torrent (Torrent Sources Studio)</h2>
+                        <p class="section-desc mb-0">
+                            Tất cả nguồn tích hợp & nguồn bạn thêm đều được sắp xếp thành các <strong>Thẻ cố định trong lưới</strong>. Bật/Tắt công tắc, chỉnh sửa tên miền mirror, và bấm <strong>"Kiểm tra"</strong> kết nối bất cứ lúc nào.
+                        </p>
+                    </div>
+                    <div class="btn-group">
+                        <button type="button" class="btn btn-secondary btn-sm" onclick="openAddSourceModal('torznab')">+ Mẫu Torznab (Prowlarr)</button>
+                        <button type="button" class="btn btn-primary btn-sm" onclick="openAddSourceModal('custom')">+ Thêm Nguồn Vào Lưới</button>
+                    </div>
+                </div>
+
+                <div class="sources-grid" id="sourcesGrid">
+                    <!-- Source 1: YTS -->
+                    <div class="source-box" id="box_yts">
+                        <div class="source-top">
+                            <div class="source-title-wrap">
+                                <span class="source-icon">🎬</span>
+                                <div>
+                                    <div class="source-title">YTS (YIFY)</div>
+                                    <span class="type-pill movie">Phim lẻ (Movies)</span>
+                                </div>
+                            </div>
+                            <label class="switch" title="Bật / Tắt nguồn này">
+                                <input type="checkbox" id="src_yts" checked>
+                                <span class="slider"></span>
+                            </label>
+                        </div>
+                        <div class="source-content">
+                            <label>Tên miền / Mirrors (phân cách bằng dấu phẩy):</label>
+                            <div class="input-with-btn">
+                                <input type="text" id="ytsDomains" value="https://yts.lt, https://yts.am, https://yts.bz, https://yts.mx">
+                                <button type="button" class="btn-test" onclick="testDomainInput('ytsDomains', 'yts_status')">⚡ Kiểm tra</button>
+                            </div>
+                            <div class="test-result" id="yts_status"></div>
+                        </div>
+                    </div>
+
+                    <!-- Source 2: ThePirateBay -->
+                    <div class="source-box" id="box_tpb">
+                        <div class="source-top">
+                            <div class="source-title-wrap">
+                                <span class="source-icon">🏴‍☠️</span>
+                                <div>
+                                    <div class="source-title">ThePirateBay (TPB)</div>
+                                    <span class="type-pill all">Phim lẻ & Phim bộ (Kho khổng lồ)</span>
+                                </div>
+                            </div>
+                            <label class="switch" title="Bật / Tắt nguồn này">
+                                <input type="checkbox" id="src_tpb" checked>
+                                <span class="slider"></span>
+                            </label>
+                        </div>
+                        <div class="source-content">
+                            <label>Tên miền / API Mirrors:</label>
+                            <div class="input-with-btn">
+                                <input type="text" id="tpbDomains" value="https://apibay.org, https://pirateproxy.live, https://thepiratebay.zone">
+                                <button type="button" class="btn-test" onclick="testDomainInput('tpbDomains', 'tpb_status')">⚡ Kiểm tra</button>
+                            </div>
+                            <div class="test-result" id="tpb_status"></div>
+                        </div>
+                    </div>
+
+                    <!-- Source 3: EZTV -->
+                    <div class="source-box" id="box_eztv">
+                        <div class="source-top">
+                            <div class="source-title-wrap">
+                                <span class="source-icon">📺</span>
+                                <div>
+                                    <div class="source-title">EZTV</div>
+                                    <span class="type-pill series">Phim truyền hình (TV Series)</span>
+                                </div>
+                            </div>
+                            <label class="switch" title="Bật / Tắt nguồn này">
+                                <input type="checkbox" id="src_eztv" checked>
+                                <span class="slider"></span>
+                            </label>
+                        </div>
+                        <div class="source-content">
+                            <label>Tên miền / Mirrors:</label>
+                            <div class="input-with-btn">
+                                <input type="text" id="eztvDomains" value="https://eztvx.to, https://eztv.re, https://eztv.wf">
+                                <button type="button" class="btn-test" onclick="testDomainInput('eztvDomains', 'eztv_status')">⚡ Kiểm tra</button>
+                            </div>
+                            <div class="test-result" id="eztv_status"></div>
+                        </div>
+                    </div>
+
+                    <!-- Source 4: Nyaa -->
+                    <div class="source-box" id="box_nyaa">
+                        <div class="source-top">
+                            <div class="source-title-wrap">
+                                <span class="source-icon">🌸</span>
+                                <div>
+                                    <div class="source-title">Nyaa Anime</div>
+                                    <span class="type-pill anime">Hoạt hình / Anime</span>
+                                </div>
+                            </div>
+                            <label class="switch" title="Bật / Tắt nguồn này">
+                                <input type="checkbox" id="src_nyaa" checked>
+                                <span class="slider"></span>
+                            </label>
+                        </div>
+                        <div class="source-content">
+                            <label>Tên miền / Mirrors:</label>
+                            <div class="input-with-btn">
+                                <input type="text" id="nyaaDomains" value="https://nyaa.net, https://nyaa.media, https://nyaa.si">
+                                <button type="button" class="btn-test" onclick="testDomainInput('nyaaDomains', 'nyaa_status')">⚡ Kiểm tra</button>
+                            </div>
+                            <div class="test-result" id="nyaa_status"></div>
+                        </div>
+                    </div>
+
+                    <!-- Thẻ Thêm Nguồn Dạng Ô Cố Định Trong Lưới -->
+                    <div class="source-box add-new-card" id="addNewCardBtn" onclick="openAddSourceModal('custom')">
+                        <div class="add-icon">➕</div>
+                        <div class="add-title">Thêm Nguồn Mới Vào Lưới</div>
+                        <div class="add-desc">Torznab, Jackett, Prowlarr, Custom API</div>
+                    </div>
+                </div>
+            </section>
+
+            <!-- 3. Bộ lọc chất lượng & Sắp xếp -->
+            <section class="card mb-4">
+                <div class="card-header-bar">
+                    <h2>🎯 3. Bộ Lọc Chất Lượng & Sắp Xếp</h2>
+                    <span class="badge-tag">Tối ưu phát mượt</span>
+                </div>
+                <div class="filters-row">
+                    <div class="filter-col">
+                        <label class="field-title">Chọn độ phân giải cho phép:</label>
+                        <div class="checkbox-group">
+                            <label class="checkbox-item">
+                                <input type="checkbox" id="q_4k" checked>
+                                <span>4K (2160p)</span>
+                            </label>
+                            <label class="checkbox-item">
+                                <input type="checkbox" id="q_1080p" checked>
+                                <span>1080p (Full HD)</span>
+                            </label>
+                            <label class="checkbox-item">
+                                <input type="checkbox" id="q_720p" checked>
+                                <span>720p (HD)</span>
+                            </label>
+                            <label class="checkbox-item">
+                                <input type="checkbox" id="q_480p" checked>
+                                <span>480p / SD</span>
+                            </label>
+                        </div>
+                    </div>
+                    <div class="filter-col">
+                        <label class="field-title">Tùy chọn lọc nâng cao:</label>
+                        <label class="checkbox-item highlight-box mb-2">
+                            <input type="checkbox" id="excludeCam" checked>
+                            <span>🚫 Loại bỏ bản quay rạp (CAM / TS / TeleSync)</span>
+                        </label>
+                        <div class="form-group mb-0">
+                            <label for="sortBy">Ưu tiên sắp xếp:</label>
+                            <select id="sortBy">
+                                <option value="seeds">Số lượng Seeder nhiều nhất (Xem mượt, tải nhanh)</option>
+                                <option value="quality">Độ phân giải cao nhất trước (4K ➔ 1080p ➔ 720p)</option>
+                            </select>
+                        </div>
+                    </div>
+                </div>
+            </section>
+        </main>
+
+        <!-- 4. Khu vực Lưu Cấu Hình & Cài đặt 1 Lần Duy Nhất -->
+        <section class="result-section">
+            <div class="result-header">
+                <h2>✨ Cài Đặt 1 Lần Duy Nhất (Không Cần Gỡ Ra Cài Lại)</h2>
+                <p>Mỗi khi bạn thêm nguồn mới hoặc đổi mirror trên trang web này, bạn chỉ cần bấm <strong>"Lưu Cấu Hình"</strong>. Nuvio sẽ <strong>tự động nhận toàn bộ thay đổi</strong> mà không bao giờ cần gỡ ra cài lại!</p>
+            </div>
+
+            <!-- Nút Lưu Cấu Hình Trực Tiếp -->
+            <div class="save-bar mb-4">
+                <button type="button" class="btn btn-save" id="saveConfigBtn">
+                    <span class="btn-icon">💾</span> LƯU CẤU HÌNH VÀO MÁY CHỦ
+                </button>
+                <div id="saveStatus" class="save-status-msg"></div>
+            </div>
+
+            <div class="manifest-card-wrap">
+                <div class="manifest-type-title">
+                    <span>🌟 <strong>LINK CỐ ĐỊNH (KHUYÊN DÙNG)</strong> — Cài đặt 1 lần duy nhất mãi mãi:</span>
+                </div>
+                <div class="manifest-box">
+                    <input type="text" id="fixedManifestUrl" readonly value="http://127.0.0.1:7000/manifest.json">
+                    <button type="button" class="btn btn-primary" id="copyFixedBtn">📋 Sao Chép Link Cố Định</button>
+                    <a href="stremio://127.0.0.1:7000/manifest.json" class="btn btn-accent" id="installFixedBtn">🚀 Cài Vào Nuvio</a>
+                </div>
+            </div>
+
+            <details class="advanced-links-toggle mt-3">
+                <summary>Tùy chọn nâng cao: Link mã hóa cấu hình cứng trong URL</summary>
+                <div class="manifest-box mt-2">
+                    <input type="text" id="manifestUrl" readonly value="">
+                    <button type="button" class="btn btn-secondary" id="copyBtn">Sao Chép</button>
+                </div>
+            </details>
+
+            <div class="instruction-box mt-4">
+                <div class="instruction-title">📌 Cách hoạt động thông minh:</div>
+                <ol>
+                    <li>Bạn cài link <strong>http://127.0.0.1:7000/manifest.json</strong> vào Nuvio đúng 1 lần đầu tiên.</li>
+                    <li>Sau này, bất cứ khi nào bạn bật/tắt nguồn, thêm trang torrent mới hay đổi mirror: bạn chỉ cần bấm nút <strong>"LƯU CẤU HÌNH VÀO MÁY CHỦ"</strong> ở trên.</li>
+                    <li>Nuvio sẽ <strong>ngay lập tức áp dụng nguồn mới</strong> khi bạn tìm phim, hoàn toàn không cần vào Settings của Nuvio để gỡ hay cài mới!</li>
+                </ol>
+            </div>
+        </section>
+
+        <footer class="footer">
+            <p>Nuvio Addon Studio • Chuẩn giao thức Stremio Protocol v3 • Chạy cục bộ 100% miễn phí trên máy tính của bạn</p>
+        </footer>
+    </div>
+
+    <!-- Modal Thêm Nguồn Torrent Mới Vào Lưới -->
+    <div class="modal-overlay" id="addSourceModal">
+        <div class="modal-box">
+            <div class="modal-header">
+                <h3>➕ Thêm Nguồn Torrent Vào Lưới</h3>
+                <button type="button" class="modal-close" onclick="closeAddSourceModal()">✕</button>
+            </div>
+            <div class="modal-body">
+                <div class="form-group mb-3">
+                    <label for="modalSrcName">Tên nguồn hiển thị:</label>
+                    <input type="text" id="modalSrcName" placeholder="Ví dụ: Prowlarr, Sukebei, 1337x, AnimeTosho...">
+                </div>
+                
+                <div class="form-grid-2 mb-3">
+                    <div class="form-group mb-0">
+                        <label for="modalSrcType">Loại giao thức:</label>
+                        <select id="modalSrcType">
+                            <option value="torznab">Torznab XML (Prowlarr / Jackett)</option>
+                            <option value="rss">Torrent RSS Feed (XML)</option>
+                            <option value="json">Custom JSON API</option>
+                        </select>
+                    </div>
+                    <div class="form-group mb-0">
+                        <label for="modalSrcIcon">Biểu tượng (Icon):</label>
+                        <select id="modalSrcIcon">
+                            <option value="🌐">🌐 Đa thể loại</option>
+                            <option value="🎬">🎬 Phim lẻ (Movies)</option>
+                            <option value="📺">📺 Phim bộ (Series)</option>
+                            <option value="🌸">🌸 Hoạt hình (Anime)</option>
+                            <option value="⚡">⚡ Siêu tốc (Torznab)</option>
+                            <option value="🏴‍☠️">🏴‍☠️ Pirate / Torrents</option>
+                        </select>
+                    </div>
+                </div>
+
+                <div class="form-group mb-3">
+                    <label for="modalSrcUrl">Đường dẫn URL / API Template:</label>
+                    <input type="text" id="modalSrcUrl" placeholder="http://... hoặc https://...">
+                    <small class="help-vars">Biến hỗ trợ: <code>{query}</code> (tiêu đề), <code>{imdb}</code> (tt...), <code>{season}</code>, <code>{episode}</code></small>
+                </div>
+
+                <div class="quick-preset-row">
+                    <span class="preset-label">Mẫu nhanh:</span>
+                    <button type="button" class="btn-chip" onclick="applyModalPreset('prowlarr')">⚡ Prowlarr</button>
+                    <button type="button" class="btn-chip" onclick="applyModalPreset('jackett')">⚡ Jackett</button>
+                    <button type="button" class="btn-chip" onclick="applyModalPreset('anime_rss')">🌸 Anime RSS</button>
+                    <button type="button" class="btn-chip" onclick="applyModalPreset('json')">🌐 JSON API</button>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-secondary" onclick="closeAddSourceModal()">Hủy</button>
+                <button type="button" class="btn btn-primary" onclick="confirmAddSource()">Thêm Thẻ Vào Lưới</button>
+            </div>
+        </div>
+    </div>
+
+    <script src="/static/app.js"></script>
+</body>
+</html>

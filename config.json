@@ -1,0 +1,33 @@
+{
+  "addonName": "MiumiugaugauAddon",
+  "minSeeds": 2,
+  "maxStreams": 15,
+  "sortBy": "seeds",
+  "qualities": [
+    "4k",
+    "1080p",
+    "720p",
+    "480p"
+  ],
+  "excludeCam": true,
+  "enabledProviders": [
+    "yts",
+    "tpb",
+    "eztv",
+    "nyaa"
+  ],
+  "ytsDomains": "https://yts.lt, https://yts.am",
+  "tpbDomains": "https://apibay.org",
+  "eztvDomains": "https://eztvx.to",
+  "nyaaDomains": "https://nyaa.net, https://nyaa.media",
+  "customSources": [
+    {
+      "id": "custom_sukebei",
+      "name": "sukebei.nyaa.si",
+      "type": "rss",
+      "icon": "🌸",
+      "url": "https://sukebei.nyaa.si/?page=rss&q={query}",
+      "enabled": true
+    }
+  ]
+}
