@@ -35,6 +35,53 @@ def parse_all_sources_from_html(html_text: str) -> List[str]:
     return urls
 
 
+def extract_wp_poster(p: Dict[str, Any], dom: str = "") -> str:
+    """Trích xuất ảnh bìa (cover/poster) từ nhiều định dạng WordPress REST API khác nhau."""
+    # 1. WordPress core _embedded['wp:featuredmedia'] (hoạt động khi gọi ?_embed=1)
+    embedded = p.get("_embedded")
+    if isinstance(embedded, dict):
+        media_list = embedded.get("wp:featuredmedia")
+        if isinstance(media_list, list) and media_list:
+            m0 = media_list[0]
+            if isinstance(m0, dict):
+                sizes = m0.get("media_details", {}).get("sizes", {}) if isinstance(m0.get("media_details"), dict) else {}
+                for size_key in ("medium_large", "large", "full", "medium"):
+                    s_url = sizes.get(size_key, {}).get("source_url") if isinstance(sizes.get(size_key), dict) else ""
+                    if s_url:
+                        return s_url
+                if m0.get("source_url"):
+                    return m0["source_url"]
+
+    # 2. Yoast SEO JSON
+    og_images = p.get("yoast_head_json", {}).get("og_image", []) if isinstance(p.get("yoast_head_json"), dict) else []
+    if og_images and isinstance(og_images, list) and isinstance(og_images[0], dict) and og_images[0].get("url"):
+        return og_images[0]["url"]
+
+    # 3. Yoast / RankMath head HTML string
+    yoast_head = p.get("yoast_head") or ""
+    if isinstance(yoast_head, str) and yoast_head:
+        m_og = re.search(r'<meta[^>]+property=["\']og:image["\'][^>]+content=["\']([^"\']+)["\']', yoast_head, re.I)
+        if m_og:
+            return m_og.group(1)
+
+    # 4. Các field phổ biến khác của theme WP
+    for key in ("jetpack_featured_media_url", "featured_image_url", "featured_media_src_url", "thumbnail", "poster"):
+        val = p.get(key)
+        if isinstance(val, str) and val.strip():
+            u = val.strip()
+            return u if u.startswith("http") else (urllib.parse.urljoin(dom + "/", u) if dom else u)
+
+    # 5. Tìm thẻ <img> đầu tiên trong content/excerpt nếu có
+    for block_key in ("content", "excerpt"):
+        rendered = p.get(block_key, {}).get("rendered", "") if isinstance(p.get(block_key), dict) else ""
+        if rendered:
+            m_img = re.search(r'<img[^>]+(?:data-src|data-lazy-src|src)=["\'](https?://[^"\']+)["\']', rendered, re.I)
+            if m_img:
+                return m_img.group(1)
+
+    return ""
+
+
 class HH3DCeoProvider(BaseProvider):
     id = "hh3d_ceo"
     name = "HH3D.ceo"
@@ -69,13 +116,12 @@ class HH3DCeoProvider(BaseProvider):
         domains = parse_domains(self.get_domains_str(config or {}), self.default_domains)
         return domains[0] if domains else "https://hh3d.ceo"
 
-    def _parse_wp_post(self, p: Dict[str, Any]) -> Dict[str, Any]:
+    def _parse_wp_post(self, p: Dict[str, Any], dom: str) -> Dict[str, Any]:
         slug = p.get("slug", "")
         title = clean_html(p.get("title", {}).get("rendered", slug))
-        img = ""
-        og_images = p.get("yoast_head_json", {}).get("og_image", [])
-        if og_images and isinstance(og_images, list) and og_images[0].get("url"):
-            img = og_images[0].get("url")
+        img = extract_wp_poster(p, dom)
+        if img and not img.startswith("http"):
+            img = urllib.parse.urljoin(dom + "/", img)
         excerpt = clean_html(p.get("excerpt", {}).get("rendered", ""))
         year = str(p.get("date", ""))[:4]
         return {
@@ -95,18 +141,42 @@ class HH3DCeoProvider(BaseProvider):
             res = await client.get(url, timeout=8.0)
             if res.status_code != 200:
                 return metas
-            cards = re.findall(
-                r'<a[^>]+href=["\'](' + re.escape(dom) + r'/[^"\'#?]+)["\'][^>]*>.*?<img[^>]+(?:data-src|src)=["\']([^"\']+)["\'][^>]*alt=["\']([^"\']*)["\']',
-                res.text,
-                re.DOTALL | re.IGNORECASE,
-            )
+
+            # Tách từng block thẻ <a> có chứa <img> (hỗ trợ cả src, data-src, data-lazy-src, background-image)
+            blocks = re.findall(r"<a\b[^>]*href=[\"']([^\"'#?]+)[\"'][^>]*>(.*?)</a>", res.text, re.DOTALL | re.I)
             seen = set()
-            for href, img, alt in cards:
-                slug = href.rstrip("/").split("/")[-1].replace(".html", "")
-                if not slug or slug in seen or any(x in href for x in ("/the-loai/", "/tag/", "/category/", "tap-")):
+            for href, inner in blocks:
+                full_href = href if href.startswith("http") else urllib.parse.urljoin(dom + "/", href)
+                if not full_href.startswith(dom):
+                    continue
+                if any(x in full_href for x in ("/the-loai/", "/tag/", "/category/", "/wp-", "tap-", "/page/")):
+                    continue
+
+                # Tìm ảnh trong inner HTML
+                m_img = re.search(
+                    r'(?:data-lazy-src|data-src|src)=["\']([^"\']+\.(?:jpg|jpeg|png|webp|avif)[^"\']*)["\']',
+                    inner,
+                    re.I,
+                )
+                if not m_img:
+                    m_img = re.search(r'background-image:\s*url\(["\']?([^"\')]+)["\']?\)', inner, re.I)
+                if not m_img:
+                    continue
+
+                img = m_img.group(1).strip()
+                if not img.startswith("http"):
+                    img = urllib.parse.urljoin(dom + "/", img)
+
+                slug = full_href.rstrip("/").split("/")[-1].replace(".html", "")
+                if not slug or slug in seen:
                     continue
                 seen.add(slug)
-                title = clean_html(alt) or slug.replace("-", " ").title()
+
+                m_alt = re.search(r'alt=["\']([^"\']+)["\']', inner, re.I)
+                title = clean_html(m_alt.group(1)) if m_alt else clean_html(inner)
+                if not title:
+                    title = slug.replace("-", " ").title()
+
                 metas.append({
                     "id": f"{self.id_prefix}{slug}",
                     "type": "series",
@@ -131,28 +201,28 @@ class HH3DCeoProvider(BaseProvider):
                     q = urllib.parse.quote(search.strip())
                     slug_cand = to_slug(search.strip())
                     res = await client.get(
-                        f"{dom}/wp-json/wp/v2/posts?search={q}&per_page=24",
+                        f"{dom}/wp-json/wp/v2/posts?_embed=1&search={q}&per_page=24",
                         timeout=7.0,
                     )
                     if res.status_code == 200 and "application/json" in res.headers.get("content-type", ""):
                         posts = res.json()
                         if isinstance(posts, list) and posts:
-                            return [self._parse_wp_post(p) for p in posts if p.get("slug")]
-                    res2 = await client.get(f"{dom}/wp-json/wp/v2/posts?slug={slug_cand}", timeout=6.0)
+                            return [self._parse_wp_post(p, dom) for p in posts if p.get("slug")]
+                    res2 = await client.get(f"{dom}/wp-json/wp/v2/posts?_embed=1&slug={slug_cand}", timeout=6.0)
                     if res2.status_code == 200 and "application/json" in res2.headers.get("content-type", ""):
                         posts = res2.json()
                         if isinstance(posts, list) and posts:
-                            return [self._parse_wp_post(p) for p in posts if p.get("slug")]
+                            return [self._parse_wp_post(p, dom) for p in posts if p.get("slug")]
                     return await self._html_catalog(client, dom, page, search)
 
                 res = await client.get(
-                    f"{dom}/wp-json/wp/v2/posts?page={max(1, page)}&per_page=24",
+                    f"{dom}/wp-json/wp/v2/posts?_embed=1&page={max(1, page)}&per_page=24",
                     timeout=7.0,
                 )
                 if res.status_code == 200 and "application/json" in res.headers.get("content-type", ""):
                     posts = res.json()
                     if isinstance(posts, list) and posts:
-                        return [self._parse_wp_post(p) for p in posts if p.get("slug")]
+                        return [self._parse_wp_post(p, dom) for p in posts if p.get("slug")]
                 return await self._html_catalog(client, dom, page, "")
         except Exception as e:
             logger.warning("[hh3d_ceo] Lỗi catalog: %s", e)
@@ -173,7 +243,7 @@ class HH3DCeoProvider(BaseProvider):
 
         try:
             async with get_http_client() as client:
-                r_post = await client.get(f"{dom}/wp-json/wp/v2/posts?slug={clean_slug}", timeout=6.0)
+                r_post = await client.get(f"{dom}/wp-json/wp/v2/posts?_embed=1&slug={clean_slug}", timeout=6.0)
                 posts = (
                     r_post.json()
                     if (r_post.status_code == 200 and "application/json" in r_post.headers.get("content-type", ""))
@@ -182,8 +252,7 @@ class HH3DCeoProvider(BaseProvider):
                 if posts:
                     p = posts[0]
                     title = clean_html(p.get("title", {}).get("rendered", clean_slug))
-                    og_images = p.get("yoast_head_json", {}).get("og_image", [])
-                    img = og_images[0].get("url") if (og_images and isinstance(og_images, list)) else ""
+                    img = extract_wp_poster(p, dom)
                     desc = clean_html(p.get("excerpt", {}).get("rendered", ""))
                     year = str(p.get("date", ""))[:4]
                     page_url = p.get("link") or f"{dom}/{clean_slug}"
@@ -195,6 +264,13 @@ class HH3DCeoProvider(BaseProvider):
                     page_url = f"{dom}/{clean_slug}"
 
                 r_page = await client.get(page_url, timeout=7.0)
+                if not img:
+                    m_og = re.search(r'<meta[^>]+property=["\']og:image["\'][^>]+content=["\']([^"\']+)["\']', r_page.text, re.I)
+                    if not m_og:
+                        m_og = re.search(r'<meta[^>]+content=["\']([^"\']+)["\'][^>]+property=["\']og:image["\']', r_page.text, re.I)
+                    if m_og:
+                        img = m_og.group(1).strip()
+
                 ep_links = re.findall(
                     r'href=["\']([^"\']*?(?:tap-(\d+)|episode-(\d+))[^"\']*)["\']',
                     r_page.text,
@@ -209,7 +285,6 @@ class HH3DCeoProvider(BaseProvider):
                         if ep_n not in ep_map:
                             ep_map[ep_n] = full_href
 
-                # Nếu trang chi tiết phim là trang phát luôn (có all_sources) mà chưa có ep_map
                 if not ep_map and "all_sources" in r_page.text:
                     ep_map[1] = page_url
 
