@@ -1,46 +1,53 @@
 import sys
 
-# Dam bao terminal Windows khong bi loi Unicode font
+# Đảm bảo terminal Windows không bị lỗi Unicode font
 if sys.stdout and hasattr(sys.stdout, "reconfigure"):
     try:
         sys.stdout.reconfigure(encoding="utf-8")
     except Exception:
         pass
 
-import os
 import asyncio
+import hashlib
+import logging
+import os
 import re
 import urllib.parse
-from typing import Optional, List, Dict, Any
+from contextlib import asynccontextmanager
+from typing import Any, Dict, List, Optional
+
+import uvicorn
 from fastapi import FastAPI, Request
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
-from fastapi.middleware.cors import CORSMiddleware
-import httpx
-import uvicorn
 
-from config_parser import decode_config, DEFAULT_CONFIG, load_saved_config, save_config_to_file
-from scrapers.yts import fetch_yts_streams
-from scrapers.eztv import fetch_eztv_streams
-from scrapers.nyaa import fetch_nyaa_streams
-from scrapers.tpb import fetch_tpb_streams
+from config_parser import decode_config, load_saved_config, save_config_to_file
+from providers.registry import registry
 from scrapers.custom import fetch_custom_source
-from scrapers.kkphim import (
-    fetch_kkphim_catalog,
-    fetch_kkphim_meta,
-    fetch_kkphim_streams_by_id,
-    search_kkphim_streams_for_imdb
-)
-from scrapers.hoathinh3d import (
-    fetch_hh3d_catalog,
-    fetch_hh3d_meta,
-    fetch_hh3d_streams_by_id
-)
+from utils.hls_proxy import router as hls_proxy_router
+from utils.http_client import TTLCache, close_http_client, get_http_client, init_http_client
 
-app = FastAPI(title="Nuvio Addon Studio")
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+    datefmt="%H:%M:%S",
+)
+logger = logging.getLogger("nuvio.main")
 
-# Cấu hình CORS để Nuvio/Stremio có thể truy xuất không bị chặn
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    await init_http_client()
+    registry.discover()
+    logger.info("Đã nạp %d nguồn dữ liệu vào ProviderRegistry.", len(registry.all_providers()))
+    yield
+    await close_http_client()
+
+
+app = FastAPI(title="Nuvio Addon Studio", lifespan=lifespan)
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -49,31 +56,38 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+app.include_router(hls_proxy_router)
+
+
 def get_resource_dir(sub_dir: str) -> str:
-    # 1. Kiểm tra thư mục bên ngoài cạnh file .exe / main.py
-    base_dir = os.path.dirname(sys.executable) if getattr(sys, "frozen", False) else os.path.dirname(os.path.abspath(__file__))
+    base_dir = (
+        os.path.dirname(sys.executable)
+        if getattr(sys, "frozen", False)
+        else os.path.dirname(os.path.abspath(__file__))
+    )
     local_path = os.path.join(base_dir, sub_dir)
     if os.path.isdir(local_path):
         return local_path
-    # 2. Kiểm tra thư mục được giải nén bên trong PyInstaller (_MEIPASS)
     if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
         bundle_path = os.path.join(sys._MEIPASS, sub_dir)
         if os.path.isdir(bundle_path):
             return bundle_path
     return os.path.join(os.path.dirname(os.path.abspath(__file__)), sub_dir)
 
-# Mount thư mục static và templates
+
 static_dir = get_resource_dir("static")
 templates_dir = get_resource_dir("templates")
 
 app.mount("/static", StaticFiles(directory=static_dir), name="static")
 templates = Jinja2Templates(directory=templates_dir)
 
-# Bo nho dem tam thoi cho cac torrent tim kiem truc tiep
-torrent_meta_cache: Dict[str, Dict[str, Any]] = {}
+# Bộ nhớ đệm có giới hạn dung lượng & TTL
+torrent_meta_cache = TTLCache(max_size=1024, ttl_seconds=3600 * 6)
+meta_title_cache = TTLCache(max_size=1024, ttl_seconds=3600 * 24)
+
 
 def parse_magnet_or_hash(query: str) -> Optional[str]:
-    """Trich xuat 40 ky tu infoHash neu nguoi dung dan link magnet hoac hash truc tiep."""
+    """Trích xuất 40 ký tự infoHash nếu người dùng dán link magnet hoặc hash trực tiếp."""
     if not query:
         return None
     q = urllib.parse.unquote(query).strip()
@@ -85,136 +99,100 @@ def parse_magnet_or_hash(query: str) -> Optional[str]:
         return q.lower()
     return None
 
-# Helper: Lấy tiêu đề phim/anime từ Cinemeta hoặc Kitsu
+
 async def get_meta_title(item_type: str, item_id: str) -> str:
-    if item_id.startswith("kitsu:"):
-        kitsu_parts = item_id.split(":")
-        kitsu_id = kitsu_parts[1] if len(kitsu_parts) > 1 else ""
-        if kitsu_id:
-            url = f"https://kitsu.io/api/edge/anime/{kitsu_id}"
-            try:
-                async with httpx.AsyncClient(timeout=3.5, headers={"User-Agent": "Mozilla/5.0"}, verify=False) as client:
-                    res = await client.get(url)
+    """Lấy tiêu đề phim/anime từ Cinemeta hoặc Kitsu (có TTL Cache 24h)."""
+    cache_key = f"{item_type}:{item_id}"
+    cached = meta_title_cache.get(cache_key)
+    if cached is not None:
+        return cached
+
+    title = ""
+    async with get_http_client() as client:
+        if item_id.startswith("kitsu:"):
+            kitsu_parts = item_id.split(":")
+            kitsu_id = kitsu_parts[1] if len(kitsu_parts) > 1 else ""
+            if kitsu_id:
+                try:
+                    res = await client.get(f"https://kitsu.io/api/edge/anime/{kitsu_id}", timeout=3.5)
                     if res.status_code == 200:
                         attrs = res.json().get("data", {}).get("attributes", {})
-                        return attrs.get("canonicalTitle") or attrs.get("titles", {}).get("en") or ""
+                        title = attrs.get("canonicalTitle") or attrs.get("titles", {}).get("en") or ""
+                except Exception:
+                    pass
+        else:
+            imdb_id = item_id.split(":")[0]
+            meta_type = "series" if item_type in ("series", "anime") else "movie"
+            try:
+                res = await client.get(f"https://v3-cinemeta.strem.io/meta/{meta_type}/{imdb_id}.json", timeout=3.5)
+                if res.status_code == 200:
+                    title = res.json().get("meta", {}).get("name", "")
             except Exception:
                 pass
-        return ""
 
-    imdb_id = item_id.split(":")[0]
-    meta_type = "series" if item_type in ["series", "anime"] else "movie"
-    url = f"https://v3-cinemeta.strem.io/meta/{meta_type}/{imdb_id}.json"
-    try:
-        async with httpx.AsyncClient(timeout=3.5, verify=False) as client:
-            res = await client.get(url)
-            if res.status_code == 200:
-                data = res.json()
-                return data.get("meta", {}).get("name", "")
-    except Exception:
-        pass
-    return ""
+    if title:
+        meta_title_cache.set(cache_key, title)
+    return title
+
 
 def build_manifest(config: dict) -> dict:
     name = config.get("addonName") or "Nuvio Free Torrents"
-    name_hash = abs(hash(name)) % 1000
-    version = f"1.4.{name_hash}"
+    digest = hashlib.md5(name.encode("utf-8")).hexdigest()
+    version = f"2.0.{int(digest[:4], 16) % 1000}"
 
-    catalogs = []
-    # KKPhim Catalogs (Phim Vietsub / Thuyết minh trực tiếp tốc độ cao)
-    if "kkphim" in config.get("enabledProviders", []) and config.get("enableKkphimCatalog", True):
-        catalogs.extend([
-            {
-                "type": "movie",
-                "id": "kk_phim_moi",
-                "name": "🇻🇳 Phim Mới Cập Nhật (KKPhim)",
-                "extra": [
-                    {"name": "search", "isRequired": False},
-                    {"name": "skip", "isRequired": False}
-                ]
-            },
-            {
-                "type": "movie",
-                "id": "kk_phim_le",
-                "name": "🇻🇳 Phim Lẻ Vietsub (KKPhim)",
-                "extra": [
-                    {"name": "search", "isRequired": False},
-                    {"name": "skip", "isRequired": False}
-                ]
-            },
-            {
-                "type": "series",
-                "id": "kk_phim_bo",
-                "name": "🇻🇳 Phim Bộ Vietsub (KKPhim)",
-                "extra": [
-                    {"name": "search", "isRequired": False},
-                    {"name": "skip", "isRequired": False}
-                ]
-            },
-            {
-                "type": "series",
-                "id": "kk_hoat_hinh",
-                "name": "🇻🇳 Hoạt Hình & Anime (KKPhim)",
-                "extra": [
-                    {"name": "search", "isRequired": False},
-                    {"name": "skip", "isRequired": False}
-                ]
-            }
-        ])
+    catalogs: List[Dict[str, Any]] = []
+    id_prefixes = ["tt", "kitsu", "torrent:"]
 
-    # HoatHinh3D Catalog (HH3D - Hoạt Hình 3D Trung Quốc)
-    if "hh3d" in config.get("enabledProviders", []) and config.get("enableHh3dCatalog", True):
-        catalogs.append({
-            "type": "series",
-            "id": "hh3d_donghua",
-            "name": "🇻🇳 Hoạt Hình 3D Trung Quốc (HH3D)",
-            "extra": [
-                {"name": "search", "isRequired": False},
-                {"name": "skip", "isRequired": False}
-            ]
-        })
+    for p in registry.get_enabled_providers(config):
+        if p.id_prefix and p.id_prefix not in id_prefixes:
+            id_prefixes.append(p.id_prefix)
+        catalogs.extend(p.get_catalogs(config))
 
-    # Torrent Search Catalogs
     catalogs.extend([
         {
             "type": "movie",
             "id": "torrent_search_movie",
             "name": f"{name} (Tìm Torrent Phim Lẻ)",
-            "extra": [
-                {"name": "search", "isRequired": False}
-            ]
+            "extra": [{"name": "search", "isRequired": False}],
         },
         {
             "type": "series",
             "id": "torrent_search_series",
             "name": f"{name} (Tìm Torrent Phim Bộ)",
-            "extra": [
-                {"name": "search", "isRequired": False}
-            ]
-        }
+            "extra": [{"name": "search", "isRequired": False}],
+        },
     ])
 
     return {
         "id": "org.nuvio.custom.torrents",
         "version": version,
         "name": name,
-        "description": f"Addon xem phim {name} trên Nuvio & Stremio - Hỗ trợ Torrent P2P, Vietsub KKPhim & Hoạt Hình 3D",
+        "description": f"Addon xem phim {name} trên Nuvio & Stremio - Hỗ trợ Torrent P2P, Vietsub HLS & Hoạt Hình 3D",
         "resources": ["stream", "catalog", "meta"],
         "types": ["movie", "series"],
-        "idPrefixes": ["tt", "kitsu", "torrent:", "kk:", "hh3d:"],
-        "catalogs": catalogs
+        "idPrefixes": id_prefixes,
+        "catalogs": catalogs,
     }
+
 
 # 1. Trang Web UI Cấu hình
 @app.get("/", response_class=HTMLResponse)
 async def home(request: Request):
     return templates.TemplateResponse(request=request, name="index.html")
 
+
 @app.get("/configure", response_class=HTMLResponse)
 async def configure(request: Request):
     return templates.TemplateResponse(request=request, name="index.html")
 
-# 2. API Test Kết nối Domain / Mirror ngay trên Web
+
+# 2. API Danh sách Provider tự động phát hiện cho Web Studio
+@app.get("/api/providers")
+async def get_providers_api():
+    return {"providers": registry.to_api_metadata()}
+
+
+# 2.1 API Test Kết nối Domain / Mirror
 @app.get("/api/test-connection")
 async def test_connection(url: str):
     if not url:
@@ -224,81 +202,96 @@ async def test_connection(url: str):
     if not domains:
         return {"status": "error", "message": "Không tìm thấy URL hợp lệ"}
 
-    headers = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
-    }
-
-    async def check_single(client: httpx.AsyncClient, d: str) -> dict:
+    async def check_single(client, d: str) -> dict:
         target = d.rstrip("/")
         if not target.startswith("http://") and not target.startswith("https://"):
             target = f"https://{target}"
-        
-        domain_name = target.split("//")[-1].split("/")[0]
 
-        # apibay.org chan trang chu (403) nhung API /q.php hoat dong 100%
+        domain_name = target.split("//")[-1].split("/")[0]
         if "apibay" in target or "pirate-proxy" in target:
             clean_target = f"{target}/q.php?q=test"
         else:
-            clean_target = target.replace("{imdb}", "tt0145487").replace("{query}", "test").replace("{season}", "1").replace("{episode}", "1")
-        
+            clean_target = (
+                target.replace("{imdb}", "tt0145487")
+                .replace("{query}", "test")
+                .replace("{season}", "1")
+                .replace("{episode}", "1")
+            )
+
         start_time = asyncio.get_event_loop().time()
         try:
-            res = await client.get(clean_target)
+            res = await client.get(clean_target, timeout=4.5)
             latency = int((asyncio.get_event_loop().time() - start_time) * 1000)
 
             if res.status_code < 400:
                 return {"domain": domain_name, "status": "ok", "message": f"{domain_name}: Tốt ({latency}ms)"}
-            
-            # Neu 403/404, thu kiem tra endpoint API hoac tim kiem
-            fallback_target = f"{target}/q.php?q=test"
-            res_api = await client.get(fallback_target)
+
+            res_api = await client.get(f"{target}/q.php?q=test", timeout=4.0)
             if res_api.status_code == 200:
                 return {"domain": domain_name, "status": "ok", "message": f"{domain_name}: API Tốt ({latency}ms)"}
 
             return {"domain": domain_name, "status": "warn", "message": f"{domain_name}: HTTP {res.status_code}"}
         except Exception as e:
-            return {"domain": domain_name, "status": "error", "message": f"{domain_name}: Lỗi kết nối ({type(e).__name__})"}
+            return {"domain": domain_name, "status": "error", "message": f"{domain_name}: Lỗi ({type(e).__name__})"}
 
-    async with httpx.AsyncClient(headers=headers, timeout=4.0, follow_redirects=True, verify=False) as client:
+    async with get_http_client() as client:
         results = await asyncio.gather(*(check_single(client, d) for d in domains))
 
     working = [r for r in results if r["status"] == "ok"]
     total = len(results)
-    
-    if len(working) == total:
-        overall = "ok"
-        msg = f"Tất cả {total}/{total} tên miền hoạt động tốt!"
-    elif len(working) > 0:
-        overall = "ok"
-        msg = f"{len(working)}/{total} tên miền hoạt động tốt!"
-    else:
-        overall = "error"
-        msg = f"0/{total} tên miền kết nối được."
+    overall = "ok" if working else "error"
+    msg = (
+        f"Tất cả {total}/{total} tên miền hoạt động tốt!"
+        if len(working) == total
+        else (f"{len(working)}/{total} tên miền hoạt động tốt!" if working else f"0/{total} tên miền kết nối được.")
+    )
 
     return {
         "status": overall,
         "working_count": len(working),
         "total_count": total,
         "message": msg,
-        "details": [r["message"] for r in results]
+        "details": [r["message"] for r in results],
     }
 
-# 2.1 API Lấy & Lưu Cấu hình mặc định (Persistent Config)
+
+# 2.2 API Test Tìm Kiếm Thật cho Custom Source
+@app.post("/api/test-custom-source")
+async def test_custom_source_api(request: Request):
+    try:
+        body = await request.json()
+        source = body.get("source", {})
+        query = (body.get("query") or "Dune").strip()
+        params = {"imdb_id": "tt1160419", "season": 1, "episode": 1, "query": query}
+        results = await fetch_custom_source(source, params)
+        sample_titles = [r.get("title", "").split("\n")[0] for r in results[:3]]
+        return {
+            "status": "ok" if results else "warn",
+            "count": len(results),
+            "message": f"Tìm thấy {len(results)} luồng cho '{query}'" if results else f"Không tìm thấy kết quả cho '{query}'",
+            "samples": sample_titles,
+        }
+    except Exception as e:
+        return {"status": "error", "count": 0, "message": f"Lỗi kiểm tra: {e}"}
+
+
+# 2.3 API Lấy & Lưu Cấu hình mặc định
 @app.get("/api/get-config")
 async def get_active_config():
     return load_saved_config()
+
 
 @app.post("/api/save-config")
 async def save_active_config(request: Request):
     try:
         data = await request.json()
         if isinstance(data, dict):
-            ok = save_config_to_file(data)
-            if ok:
+            if save_config_to_file(data):
                 return {"status": "ok", "message": "Đã lưu cấu hình thành công vào máy chủ!"}
         return {"status": "error", "message": "Dữ liệu cấu hình không hợp lệ"}
     except Exception as e:
         return {"status": "error", "message": f"Lỗi: {e}"}
+
 
 # 3. Manifest Endpoints
 @app.get("/manifest.json")
@@ -310,6 +303,7 @@ async def manifest_default():
     res.headers["Expires"] = "0"
     return res
 
+
 @app.get("/{config}/manifest.json")
 async def manifest_configured(config: str):
     cfg = decode_config(config)
@@ -317,15 +311,21 @@ async def manifest_configured(config: str):
     res.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
     return res
 
-# 4. Catalog Search Handler: Hỗ trợ Catalog KKPhim & Tìm kiếm Torrent trực tiếp
-async def handle_catalog_request(config: dict, item_type: str, catalog_id: str, request: Request, extra_str: str = "", search_param: str = "") -> dict:
+
+# 4. Catalog Search Handler
+async def handle_catalog_request(
+    config: dict,
+    item_type: str,
+    catalog_id: str,
+    request: Request,
+    extra_str: str = "",
+    search_param: str = "",
+) -> dict:
     raw_url = str(request.url) if request else ""
-    
-    # Kiem tra xem co phai dan magnet link hoac hash vao URL khong
     magnet_hash = parse_magnet_or_hash(raw_url)
     query = ""
     skip = 0
-    
+
     if not magnet_hash:
         query = search_param or ""
         if extra_str:
@@ -351,36 +351,24 @@ async def handle_catalog_request(config: dict, item_type: str, catalog_id: str, 
 
     page = (skip // 24) + 1
 
-    # TH0: Yeu cau Catalog KKPhim (Phim Moi Cap Nhat, Phim Le, Phim Bo, Hoat Hinh)
-    if catalog_id.startswith("kk_"):
-        print(f"\n[CATALOG KKPHIM] >>> Yeu cau catalog '{catalog_id}', Trang={page}, Tu khoa='{query}'")
-        kk_metas = await fetch_kkphim_catalog(catalog_id, page=page, search=query)
-        return {"metas": kk_metas}
+    # Kiểm tra xem catalog_id có thuộc về 1 Provider cụ thể nào không
+    owner_provider = registry.get_provider_by_catalog_id(catalog_id)
+    if owner_provider:
+        logger.info("[CATALOG %s] >>> id='%s', Trang=%d, Tu khoa='%s'", owner_provider.id, catalog_id, page, query)
+        items = await owner_provider.get_catalog(catalog_id, page=page, search=query, config=config)
+        return {"metas": items}
 
-    # TH0.1: Yeu cau Catalog HoatHinh3D (Donghua Trung Quoc)
-    if catalog_id == "hh3d_donghua":
-        hh3d_doms = config.get("hh3dDomains", "")
-        print(f"\n[CATALOG HH3D] >>> Yeu cau catalog HH3D, Trang={page}, Tu khoa='{query}'")
-        hh3d_metas = await fetch_hh3d_catalog(page=page, search=query, domains_str=hh3d_doms)
-        return {"metas": hh3d_metas}
-
-    # TH1: Nguoi dung dan Link Magnet hoac chuoi 40 ky tu infoHash
+    # Dán Magnet/InfoHash trực tiếp
     if magnet_hash:
-        print(f"[CATALOG SEARCH] -> Nhan dien duoc Link Magnet/Hash: {magnet_hash}")
-        meta_id = f"torrent:{magnet_hash}"
-        torrent_meta_cache[magnet_hash] = {
-            "name": "▶️ Phát Video từ Magnet Link",
-            "size": "P2P Stream",
-            "seeds": 10
-        }
+        torrent_meta_cache.set(magnet_hash, {"name": "▶️ Phát Video từ Magnet Link", "size": "P2P Stream", "seeds": 10})
         return {
             "metas": [
                 {
-                    "id": meta_id,
+                    "id": f"torrent:{magnet_hash}",
                     "type": item_type,
                     "name": "▶️ Phát Video từ Magnet Link",
                     "poster": "https://placehold.co/300x450/1e1b4b/38bdf8?text=PLAY+MAGNET",
-                    "description": f"Hash: {magnet_hash}\nNhấn vào đây để Nuvio phát trực tiếp video từ torrent này!"
+                    "description": f"Hash: {magnet_hash}\nNhấn vào đây để Nuvio phát trực tiếp video từ torrent này!",
                 }
             ]
         }
@@ -388,125 +376,89 @@ async def handle_catalog_request(config: dict, item_type: str, catalog_id: str, 
     if not query:
         return {"metas": []}
 
-    print(f"\n[CATALOG SEARCH] >>> Nuvio tim kiem trong Catalog: Type={item_type}, Query='{query}'")
-
-    # TH2: Tim kiem phim qua tu khoa tren ca KKPhim, HH3D, ThePirateBay, Nyaa, Custom Sources
-    tpb_domains = config.get("tpbDomains", "")
-    nyaa_domains = config.get("nyaaDomains", "")
-    custom_sources = config.get("customSources", [])
-    enabled_providers = config.get("enabledProviders", [])
-
+    logger.info("[CATALOG SEARCH] >>> Type=%s, Query='%s'", item_type, query)
     tasks = []
-    # Tim kiem tren KKPhim neu duoc bat
-    if "kkphim" in enabled_providers:
-        tasks.append(fetch_kkphim_catalog("kk_search", search=query))
-
-    # Tim kiem tren HoatHinh3D neu duoc bat
-    if "hh3d" in enabled_providers:
-        tasks.append(fetch_hh3d_catalog(search=query, domains_str=config.get("hh3dDomains", "")))
-
-    tasks.append(fetch_tpb_streams(query, tpb_domains))
-    tasks.append(fetch_nyaa_streams(query, nyaa_domains))
+    for p in registry.get_enabled_providers(config):
+        if p.supports_global_search:
+            tasks.append(p.get_catalog(catalog_id, page=page, search=query, config=config))
 
     params = {"imdb_id": "", "season": 1, "episode": 1, "query": query}
-    for src in custom_sources:
-        tasks.append(fetch_custom_source(src, params))
+    for src in config.get("customSources", []):
+        if isinstance(src, dict) and src.get("enabled", True):
+            tasks.append(fetch_custom_source(src, params))
 
     results = await asyncio.gather(*tasks, return_exceptions=True)
-    metas = []
-    seen = set()
+    metas: List[Dict[str, Any]] = []
+    seen_hashes = set()
 
     for r in results:
-        if isinstance(r, list):
-            for t in r:
-                # Neu la item tu KKPhim hoac HH3D
-                if t.get("id", "").startswith("kk:") or t.get("id", "").startswith("hh3d:"):
-                    metas.append(t)
-                    continue
+        if not isinstance(r, list):
+            continue
+        for t in r:
+            if t.get("id") and registry.get_provider_by_item_id(t["id"]):
+                metas.append(t)
+                continue
 
-                h = t.get("infoHash", "").lower()
-                if not h or h in seen:
-                    continue
-                seen.add(h)
-                
-                title = t.get("title", "").split("\n")[0]
-                seeds = t.get("seeds", 0)
-                size = t.get("size", "")
-                quality = t.get("quality", "").upper()
+            h = t.get("infoHash", "").lower()
+            if not h or h in seen_hashes:
+                continue
+            seen_hashes.add(h)
 
-                torrent_meta_cache[h] = {
-                    "name": title,
-                    "size": size,
-                    "seeds": seeds,
-                    "quality": quality
-                }
+            title = t.get("title", "").split("\n")[0]
+            seeds = t.get("seeds", 0)
+            size = t.get("size", "")
+            quality = t.get("quality", "").upper()
 
-                short_title = title[:24]
-                encoded_title = urllib.parse.quote(short_title)
-                poster = f"https://placehold.co/300x450/0f172a/38bdf8?text={encoded_title}"
+            torrent_meta_cache.set(h, {"name": title, "size": size, "seeds": seeds, "quality": quality})
+            encoded_title = urllib.parse.quote(title[:24])
+            metas.append({
+                "id": f"torrent:{h}",
+                "type": item_type,
+                "name": title,
+                "poster": f"https://placehold.co/300x450/0f172a/38bdf8?text={encoded_title}",
+                "description": f"💾 {size} | 👤 {seeds} seeds | [{quality}]",
+                "releaseInfo": quality,
+            })
 
-                metas.append({
-                    "id": f"torrent:{h}",
-                    "type": item_type,
-                    "name": title,
-                    "poster": poster,
-                    "description": f"💾 {size} | 👤 {seeds} seeds | [{quality}]",
-                    "releaseInfo": quality
-                })
+    return {"metas": metas[:40]}
 
-    print(f"[CATALOG SEARCH] <<< Da tra ve {len(metas)} ket qua hop le cho Nuvio.")
-    return {"metas": metas[:30]}
 
-# Catalog Endpoints (Mac dinh & Co cau hinh)
 @app.get("/catalog/{item_type}/{catalog_id}.json")
 async def catalog_default_clean(item_type: str, catalog_id: str, request: Request, search: Optional[str] = None):
-    cfg = load_saved_config()
-    return await handle_catalog_request(cfg, item_type, catalog_id, request=request, search_param=search or "")
+    return await handle_catalog_request(load_saved_config(), item_type, catalog_id, request=request, search_param=search or "")
+
 
 @app.get("/{config}/catalog/{item_type}/{catalog_id}.json")
 async def catalog_config_clean(config: str, item_type: str, catalog_id: str, request: Request, search: Optional[str] = None):
-    cfg = decode_config(config)
-    return await handle_catalog_request(cfg, item_type, catalog_id, request=request, search_param=search or "")
+    return await handle_catalog_request(decode_config(config), item_type, catalog_id, request=request, search_param=search or "")
+
 
 @app.get("/catalog/{item_type}/{catalog_id}/{extra:path}")
 async def catalog_default_extra(item_type: str, catalog_id: str, extra: str, request: Request, search: Optional[str] = None):
-    cfg = load_saved_config()
-    return await handle_catalog_request(cfg, item_type, catalog_id, request=request, extra_str=extra, search_param=search or "")
+    return await handle_catalog_request(load_saved_config(), item_type, catalog_id, request=request, extra_str=extra, search_param=search or "")
+
 
 @app.get("/{config}/catalog/{item_type}/{catalog_id}/{extra:path}")
 async def catalog_config_extra(config: str, item_type: str, catalog_id: str, extra: str, request: Request, search: Optional[str] = None):
-    cfg = decode_config(config)
-    return await handle_catalog_request(cfg, item_type, catalog_id, request=request, extra_str=extra, search_param=search or "")
+    return await handle_catalog_request(decode_config(config), item_type, catalog_id, request=request, extra_str=extra, search_param=search or "")
 
-# 5. Meta Endpoint: Tra ve chi tiet poster khi click vao item KKPhim hoac torrent truc tiep
+
+# 5. Meta Endpoint
 @app.get("/meta/{item_type}/{item_id}.json")
 @app.get("/{config}/meta/{item_type}/{item_id}.json")
 async def meta_detail(item_type: str, item_id: str, config: Optional[str] = None):
-    # Chi tiet phim tu KKPhim (Anh bia goc, anh nen, tom tat, danh sach tap)
-    if item_id.startswith("kk:"):
-        print(f"\n[META KKPHIM] >>> Lay thong tin chi tiet phim: {item_id}")
-        meta = await fetch_kkphim_meta(item_id)
-        if meta:
-            return {"meta": meta}
-        return {"meta": {}}
-
-    # Chi tiet phim tu HoatHinh3D (Donghua Trung Quoc)
-    if item_id.startswith("hh3d:"):
-        cfg = decode_config(config) if config else load_saved_config()
-        hh3d_doms = cfg.get("hh3dDomains", "")
-        print(f"\n[META HH3D] >>> Lay thong tin chi tiet HoatHinh3D: {item_id}")
-        meta = await fetch_hh3d_meta(item_id, domains_str=hh3d_doms)
-        if meta:
-            return {"meta": meta}
-        return {"meta": {}}
+    cfg = decode_config(config) if config else load_saved_config()
+    owner_provider = registry.get_provider_by_item_id(item_id)
+    if owner_provider and owner_provider.supports_meta:
+        meta = await owner_provider.get_meta(item_type, item_id, config=cfg)
+        return {"meta": meta or {}}
 
     if item_id.startswith("torrent:"):
         h = item_id.replace("torrent:", "").lower()
-        cached = torrent_meta_cache.get(h, {})
+        cached = torrent_meta_cache.get(h) or {}
         title = cached.get("name") or "Torrent Video"
         size = cached.get("size", "")
         seeds = cached.get("seeds", "")
-
         return {
             "meta": {
                 "id": item_id,
@@ -514,153 +466,99 @@ async def meta_detail(item_type: str, item_id: str, config: Optional[str] = None
                 "name": title,
                 "poster": f"https://placehold.co/300x450/0f172a/38bdf8?text={urllib.parse.quote(title[:20])}",
                 "description": f"Phát video trực tiếp từ torrent.\n💾 Dung lượng: {size} | 👤 Seeders: {seeds}",
-                "background": "https://placehold.co/1280x720/070a13/white?text=Nuvio+Player"
+                "background": "https://placehold.co/1280x720/070a13/white?text=Nuvio+Player",
             }
         }
     return {"meta": {}}
 
+
 # 6. Core Stream Handler
 async def handle_stream_request(config: dict, item_type: str, item_id: str) -> dict:
-    print(f"\n[ADDON LOG] >>> Nuvio dang yeu cau stream: Type = {item_type}, ID = {item_id}")
+    logger.info("[STREAM] >>> Type=%s, ID=%s", item_type, item_id)
     addon_name = config.get("addonName") or "Nuvio Free Torrents"
 
-    # TH0: Click vao phim tu KKPhim Catalog (id: kk:slug hoac kk:slug:ep)
-    if item_id.startswith("kk:"):
-        print(f"[ADDON LOG] <<< Phat truc tiep tu KKPhim: {item_id}")
-        kk_streams = await fetch_kkphim_streams_by_id(item_id)
-        for s in kk_streams:
-            s["name"] = f"{addon_name}\n{s.get('name', 'KKPhim')}"
-        return {"streams": kk_streams}
+    # Nếu item_id thuộc về một provider có prefix riêng (kk:, hh3d:, hh3dsi:, yanhh3d:, hhkungfu:...)
+    owner_provider = registry.get_provider_by_item_id(item_id)
+    if owner_provider:
+        prov_streams = await owner_provider.get_streams(item_type, item_id, config=config)
+        formatted = []
+        for s in prov_streams:
+            item = dict(s)
+            item["name"] = f"{addon_name}\n{s.get('name', owner_provider.name)}"
+            formatted.append(item)
+        return {"streams": formatted}
 
-    # TH0.1: Click vao phim tu HoatHinh3D Catalog (id: hh3d:slug hoac hh3d:slug:ep)
-    if item_id.startswith("hh3d:"):
-        hh3d_doms = config.get("hh3dDomains", "")
-        print(f"[ADDON LOG] <<< Phat truc tiep tu HoatHinh3D: {item_id}")
-        hh3d_streams = await fetch_hh3d_streams_by_id(item_id, domains_str=hh3d_doms)
-        return {"streams": hh3d_streams}
-
-    # TH1: Click vao ket qua tim kiem Torrent truc tiep tu Catalog
+    # Nếu click vào torrent tìm kiếm trực tiếp từ Catalog
     if item_id.startswith("torrent:"):
         h = item_id.replace("torrent:", "").lower()
-        cached = torrent_meta_cache.get(h, {})
+        cached = torrent_meta_cache.get(h) or {}
         title = cached.get("name") or "Torrent Video"
-        print(f"[ADDON LOG] <<< Phat truc tiep infoHash da luu: {h}")
         return {
             "streams": [
                 {
                     "name": f"{addon_name}\n[Direct Torrent]",
                     "title": f"{title}\n👤 {cached.get('seeds', 10)} seeds",
-                    "infoHash": h
+                    "infoHash": h,
                 }
             ]
         }
 
-    enabled_providers = config.get("enabledProviders", ["yts", "eztv", "tpb", "nyaa", "kkphim"])
-    custom_sources = config.get("customSources", [])
+    # Tìm kiếm theo IMDb / Kitsu qua tất cả các provider đang bật
     qualities = config.get("qualities", ["4k", "1080p", "720p", "480p"])
     exclude_cam = config.get("excludeCam", True)
     min_seeds = config.get("minSeeds", 1)
     max_streams = config.get("maxStreams", 12)
     sort_by = config.get("sortBy", "seeds")
 
-    # Phân tích item_id IMDb
     parts = item_id.split(":")
     imdb_id = parts[0]
     season = 1
     episode = 1
-
     if len(parts) > 2 and parts[2].isdigit():
         season = int(parts[1]) if parts[1].isdigit() else 1
         episode = int(parts[2])
     elif len(parts) > 1 and parts[1].isdigit():
         episode = int(parts[1])
 
-    # Lay tieu de de phuc vu tim kiem
     title_query = await get_meta_title(item_type, item_id)
-    if title_query:
-        print(f"[ADDON LOG] --- Tieu de tim kiem xac dinh: '{title_query}'")
-
-    yts_domains = config.get("ytsDomains", "")
-    eztv_domains = config.get("eztvDomains", "")
-    tpb_domains = config.get("tpbDomains", "")
-    nyaa_domains = config.get("nyaaDomains", "")
-
     tasks = []
+    for p in registry.get_enabled_providers(config):
+        if p.supports_stream and not p.id_prefix:
+            tasks.append(
+                p.get_streams(item_type, item_id, title_query=title_query, season=season, episode=episode, config=config)
+            )
+        elif p.supports_stream and p.id == "kkphim" and title_query:
+            tasks.append(
+                p.get_streams(item_type, item_id, title_query=title_query, season=season, episode=episode, config=config)
+            )
 
-    # 0. Nguon KKPhim (HLS Vietsub / Thuyet minh phat truc tiep)
-    if "kkphim" in enabled_providers and title_query:
-        tasks.append(search_kkphim_streams_for_imdb(
-            title_query,
-            season=season if item_type in ["series", "anime"] else None,
-            episode=episode if item_type in ["series", "anime"] else None
-        ))
-
-    # 1. Nguồn YTS (Phim lẻ / Movies)
-    if "yts" in enabled_providers and item_type == "movie":
-        if imdb_id.startswith("tt"):
-            tasks.append(fetch_yts_streams(imdb_id, yts_domains))
-        elif title_query:
-            tasks.append(fetch_yts_streams(title_query, yts_domains))
-
-    # 2. Nguồn ThePirateBay (TPB) - Cực mạnh cho cả Phim lẻ & Phim bộ
-    if "tpb" in enabled_providers:
-        if item_type == "movie":
-            search_key = imdb_id if imdb_id.startswith("tt") else title_query
-            if search_key:
-                tasks.append(fetch_tpb_streams(search_key, tpb_domains, title=title_query))
-        elif item_type in ["series", "anime"]:
-            search_key = title_query or (imdb_id if imdb_id.startswith("tt") else "")
-            if search_key:
-                tasks.append(fetch_tpb_streams(search_key, tpb_domains, season=season, episode=episode, title=title_query))
-
-    # 3. Nguồn EZTV (Phim bộ / Series)
-    if "eztv" in enabled_providers and item_type in ["series", "anime"] and imdb_id.startswith("tt"):
-        tasks.append(fetch_eztv_streams(imdb_id, season, episode, eztv_domains))
-
-    # 4. Nguồn Nyaa (Anime / Hoạt hình)
-    if "nyaa" in enabled_providers and title_query:
-        if item_type in ["series", "anime"]:
-            tasks.append(fetch_nyaa_streams(f"{title_query} {episode:02d}", nyaa_domains))
-            tasks.append(fetch_nyaa_streams(f"{title_query} S{season:02d}E{episode:02d}", nyaa_domains))
-        else:
-            tasks.append(fetch_nyaa_streams(title_query, nyaa_domains))
-
-    # 5. Các nguồn tùy chỉnh do người dùng tự thêm
-    params = {
-        "imdb_id": imdb_id,
-        "season": season,
-        "episode": episode,
-        "query": title_query or imdb_id
-    }
-    for source in custom_sources:
-        if isinstance(source, dict) and not source.get("enabled", True):
-            continue
-        tasks.append(fetch_custom_source(source, params))
+    params = {"imdb_id": imdb_id, "season": season, "episode": episode, "query": title_query or imdb_id}
+    for source in config.get("customSources", []):
+        if isinstance(source, dict) and source.get("enabled", True):
+            tasks.append(fetch_custom_source(source, params))
 
     results = await asyncio.gather(*tasks, return_exceptions=True)
 
-    direct_streams = []
-    all_streams = []
+    direct_streams: List[Dict[str, Any]] = []
+    all_torrents: List[Dict[str, Any]] = []
     seen_hashes = set()
 
     for res in results:
-        if isinstance(res, list):
-            for stream in res:
-                if stream.get("url"):
-                    # Direct HLS stream tu KKPhim
-                    direct_streams.append(stream)
-                elif stream.get("infoHash"):
-                    h = stream.get("infoHash", "").lower()
-                    if not h or h in seen_hashes:
-                        continue
+        if not isinstance(res, list):
+            continue
+        for stream in res:
+            if stream.get("url"):
+                direct_streams.append(stream)
+            elif stream.get("infoHash"):
+                h = stream["infoHash"].lower()
+                if h and h not in seen_hashes:
                     seen_hashes.add(h)
-                    all_streams.append(stream)
+                    all_torrents.append(stream)
 
     filtered = []
-    for s in all_streams:
+    for s in all_torrents:
         q = s.get("quality", "").lower()
         seeds = s.get("seeds", 0)
-
         if exclude_cam and q == "cam":
             continue
         if qualities and q not in qualities:
@@ -671,64 +569,49 @@ async def handle_stream_request(config: dict, item_type: str, item_id: str) -> d
 
     quality_priority = {"4k": 4, "1080p": 3, "720p": 2, "480p": 1, "cam": 0}
     if sort_by == "quality":
-        filtered.sort(
-            key=lambda x: (quality_priority.get(x.get("quality", ""), 0), x.get("seeds", 0)),
-            reverse=True
-        )
+        filtered.sort(key=lambda x: (quality_priority.get(x.get("quality", ""), 0), x.get("seeds", 0)), reverse=True)
     else:
         filtered.sort(key=lambda x: x.get("seeds", 0), reverse=True)
 
-    final_streams = filtered[:max_streams]
-
-    response_streams = []
-    # 1. Them cac luong phat truc tiep HLS (KKPhim Vietsub) len hang dau
+    response_streams: List[Dict[str, Any]] = []
     for ds in direct_streams:
-        raw_name = ds.get("name", "KKPhim\nVietsub")
-        response_streams.append({
-            "name": f"{addon_name}\n{raw_name}",
-            "title": ds.get("title", "⚡ Phát trực tiếp HLS Vietsub"),
-            "url": ds.get("url")
-        })
+        item = dict(ds)
+        item["name"] = f"{addon_name}\n{ds.get('name', 'HLS')}"
+        response_streams.append(item)
 
-    # 2. Them cac luong phat Torrent P2P
-    for s in final_streams:
+    for s in filtered[:max_streams]:
         raw_name = s.get("name", "Torrent")
-        # Chuẩn hóa để hiển thị rõ ràng Tên Addon trên giao diện Nuvio:
         if "\n" in raw_name:
-            parts = raw_name.split("\n", 1)
-            provider_part = parts[0].strip("[]")
-            qual_part = parts[1]
-            formatted_name = f"{addon_name}\n[{provider_part}] {qual_part}"
-        elif raw_name.startswith("[") and "]" in raw_name:
-            formatted_name = f"{addon_name}\n{raw_name}"
+            p_part, q_part = raw_name.split("\n", 1)
+            formatted_name = f"{addon_name}\n[{p_part.strip('[]')}] {q_part}"
         else:
             formatted_name = f"{addon_name}\n{raw_name}"
 
         response_streams.append({
             "name": formatted_name,
             "title": s.get("title"),
-            "infoHash": s.get("infoHash")
+            "infoHash": s.get("infoHash"),
         })
 
-    print(f"[ADDON LOG] <<< Da tra ve {len(response_streams)} streams hop le cho Nuvio (Addon: '{addon_name}').\n")
+    logger.info("[STREAM] <<< Trả về %d streams cho '%s'.", len(response_streams), addon_name)
     return {"streams": response_streams}
 
-# Stream Endpoints (Mặc định & Có cấu hình)
+
 @app.get("/stream/{item_type}/{item_id}.json")
 async def stream_default(item_type: str, item_id: str):
-    cfg = load_saved_config()
-    return await handle_stream_request(cfg, item_type, item_id)
+    return await handle_stream_request(load_saved_config(), item_type, item_id)
+
 
 @app.get("/{config}/stream/{item_type}/{item_id}.json")
 async def stream_configured(config: str, item_type: str, item_id: str):
-    cfg = decode_config(config)
-    return await handle_stream_request(cfg, item_type, item_id)
+    return await handle_stream_request(decode_config(config), item_type, item_id)
+
 
 if __name__ == "__main__":
     import multiprocessing
     import threading
-    import webbrowser
     import time
+    import webbrowser
 
     multiprocessing.freeze_support()
 

@@ -16,16 +16,25 @@
     "eztv",
     "nyaa",
     "kkphim",
-    "hh3d"
+    "hh3d",
+    "hh3d_si",
+    "yanhh3d",
+    "hhkungfu"
   ],
   "enableKkphimCatalog": true,
   "enableHh3dCatalog": true,
+  "enableHh3dSiCatalog": true,
+  "enableYanHh3dCatalog": true,
+  "enableHhKungFuCatalog": true,
   "ytsDomains": "https://yts.lt, https://yts.am",
   "tpbDomains": "https://apibay.org, https://thepiratebay.zone, https://pirate-proxy.mov, https://tpb.party",
   "eztvDomains": "https://eztvx.to",
   "nyaaDomains": "https://nyaa.net, https://nyaa.media",
   "kkphimDomains": "https://phimapi.com",
   "hh3dDomains": "https://hoathinh3d.ee, https://hoathinh3d.cv, https://hoathinh3d.in",
+  "hh3d_siDomains": "https://hoathinh3d.si",
+  "yanhh3dDomains": "https://yanhh3d.ee",
+  "hhkungfuDomains": "https://hhkungfu.ee",
   "customSources": [
     {
       "id": "custom_sukebei",
