@@ -361,7 +361,10 @@ async def handle_catalog_request(
     owner_provider = registry.get_provider_by_catalog_id(catalog_id)
     if owner_provider:
         logger.info("[CATALOG %s] >>> id='%s', Trang=%d, Tu khoa='%s', The loai='%s'", owner_provider.id, catalog_id, page, query, genre)
-        items = await owner_provider.get_catalog(catalog_id, page=page, search=query, config=config, genre=genre)
+        try:
+            items = await owner_provider.get_catalog(catalog_id, page=page, search=query, config=config, genre=genre)
+        except TypeError:
+            items = await owner_provider.get_catalog(catalog_id, page=page, search=query, config=config)
         return {"metas": items}
 
     # Dán Magnet/InfoHash trực tiếp

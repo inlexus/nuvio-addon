@@ -127,7 +127,7 @@ class DoxWordPressDonghuaProvider(BaseProvider):
         return metas[:24]
 
     async def get_catalog(
-        self, catalog_id: str, page: int = 1, search: str = "", config: Optional[Dict[str, Any]] = None
+        self, catalog_id: str, page: int = 1, search: str = "", config: Optional[Dict[str, Any]] = None, genre: str = ""
     ) -> List[Dict[str, Any]]:
         dom = await self.get_active_domain(config)
         if not dom:

@@ -243,7 +243,7 @@ class KKPhimProvider(BaseProvider):
         return domains[0] if domains else "https://phimapi.com"
 
     async def get_catalog(
-        self, catalog_id: str, page: int = 1, search: str = "", config: Optional[Dict[str, Any]] = None
+        self, catalog_id: str, page: int = 1, search: str = "", config: Optional[Dict[str, Any]] = None, genre: str = ""
     ) -> List[Dict[str, Any]]:
         base_api = self._base_api(config)
         metas: List[Dict[str, Any]] = []
