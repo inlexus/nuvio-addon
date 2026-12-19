@@ -324,6 +324,7 @@ async def handle_catalog_request(
     raw_url = str(request.url) if request else ""
     magnet_hash = parse_magnet_or_hash(raw_url)
     query = ""
+    genre = ""
     skip = 0
 
     if not magnet_hash:
@@ -332,6 +333,8 @@ async def handle_catalog_request(
             clean_extra = extra_str.replace(".json", "")
             if "search=" in clean_extra:
                 query = clean_extra.split("search=")[-1].split("&")[0]
+            if "genre=" in clean_extra:
+                genre = clean_extra.split("genre=")[-1].split("&")[0]
             if "skip=" in clean_extra:
                 try:
                     skip = int(clean_extra.split("skip=")[-1].split("&")[0])
@@ -340,6 +343,8 @@ async def handle_catalog_request(
         if request and hasattr(request, "query_params"):
             if not query and "search" in request.query_params:
                 query = request.query_params.get("search", "")
+            if not genre and "genre" in request.query_params:
+                genre = request.query_params.get("genre", "")
             if "skip" in request.query_params:
                 try:
                     skip = int(request.query_params.get("skip", 0))
@@ -347,6 +352,7 @@ async def handle_catalog_request(
                     pass
 
         query = urllib.parse.unquote(query).strip()
+        genre = urllib.parse.unquote(genre).strip()
         magnet_hash = parse_magnet_or_hash(query)
 
     page = (skip // 24) + 1
@@ -354,8 +360,8 @@ async def handle_catalog_request(
     # Kiểm tra xem catalog_id có thuộc về 1 Provider cụ thể nào không
     owner_provider = registry.get_provider_by_catalog_id(catalog_id)
     if owner_provider:
-        logger.info("[CATALOG %s] >>> id='%s', Trang=%d, Tu khoa='%s'", owner_provider.id, catalog_id, page, query)
-        items = await owner_provider.get_catalog(catalog_id, page=page, search=query, config=config)
+        logger.info("[CATALOG %s] >>> id='%s', Trang=%d, Tu khoa='%s', The loai='%s'", owner_provider.id, catalog_id, page, query, genre)
+        items = await owner_provider.get_catalog(catalog_id, page=page, search=query, config=config, genre=genre)
         return {"metas": items}
 
     # Dán Magnet/InfoHash trực tiếp

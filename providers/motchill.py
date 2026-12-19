@@ -125,15 +125,21 @@ class BaseMotchillProvider(BaseProvider):
         metas: List[Dict[str, Any]] = []
         seen = set()
 
+        # Ưu tiên vùng danh sách phim chính để không bị lẫn với sidebar Phim Sắp Chiếu/Trending
+        target_html = html_text
+        idx_list = html_text.find('class="list-films')
+        if idx_list != -1:
+            target_html = html_text[idx_list:]
+
         pattern = re.compile(
             r'<a\b[^>]*href=["\']([^"\']*?/phim/([^/"\'?#]+))/?["\'][^>]*>(.*?)</a>',
             re.DOTALL | re.IGNORECASE,
         )
-        for full_or_rel, slug, inner in pattern.findall(html_text):
+        for full_or_rel, slug, inner in pattern.findall(target_html):
             if not slug or slug in seen or "/tap-" in full_or_rel or "/xem-phim/" in full_or_rel:
                 continue
             m_img = re.search(
-                r'(?:data-lazy-src|data-src|src)=["\']([^"\']+\.(?:jpg|jpeg|png|webp|avif)[^"\']*)["\']',
+                r'(?:data-original|data-lazy-src|data-src|src)=["\']([^"\']+\.(?:jpg|jpeg|png|webp|avif)[^"\']*)["\']',
                 inner,
                 re.I,
             )
